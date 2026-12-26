@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Also check [graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md) and [graphify-out/graph.json](graphify-out/graph.json) before broad code searches.
 
-**Last Updated**: 2026-12-26 (Phase 3.5 UI/Vault fix + Phase 4 Android Bridge & CI APK Builder complete!)
-**Current Phase**: Phase 4 DONE → Push to GitHub to download `QuickTransfer-arm64-debug-apk` from Actions! Next: Phase 5 (Android Fast File Manager & QR camera scanner) + RustyFiles-style smooth built-in desktop file browser.
+**Last Updated**: 2026-12-26 (Public Wi-Fi 256-bit auth token + Schema V3 + chat pin/search/reply/OTP + `.gitattributes` HTML fix!)
+**Current Phase**: Security & Core Power-Up DONE → **Next prompt: Bottle-Green Frosted-Glass WGSL UI Overhaul** (see `product_and_ui_master_plan.md` artifact!)
 
 ---
 
@@ -96,6 +96,9 @@
 | 2026-12-26 | Phase 4 | `cargo clippy --offline -p transfer-ffi --all-targets -- -D warnings` | PASS (0 warnings) |
 | 2026-12-26 | Phase 4 | `cargo test --offline -p transfer-core` | PASS (6/6 — unit 2, e2e 4) |
 | 2026-12-26 | Phase 4 | `graphify` rebuild | PASS (**874 nodes, 2,110 edges, 39 communities**) |
+| 2026-12-26 | Security/V3 | `cargo test --offline -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-core` | PASS (**24/24** incl. public Wi-Fi spoof rejection, Schema V3 pin/search/reply, OTP extractor) |
+| 2026-12-26 | Security/V3 | `cargo clippy --offline` (all 7 crates `--all-targets -- -D warnings`) | PASS (0 warnings) |
+| 2026-12-26 | Security/V3 | `graphify` rebuild | PASS (**881 nodes, 2,144 edges, 50 communities**) |
 
 ### End-to-End Scenarios Verified in `tests/e2e_engine.rs`
 - Wrong PIN rejected; valid PIN succeeds; reused PIN rejected.

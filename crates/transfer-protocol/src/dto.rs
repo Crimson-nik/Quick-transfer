@@ -117,6 +117,9 @@ pub struct PairResponse {
     pub cert_sha256: String,
     pub listen_port: u16,
     pub auto_accept_enabled: bool,
+    /// Per-pair 256-bit hex secret authenticating future requests over public Wi-Fi.
+    #[serde(default)]
+    pub auth_token: String,
 }
 
 /// Errors produced when decoding a QR pairing payload.
@@ -441,6 +444,21 @@ pub struct ChatMessageAck {
     pub duplicate: bool,
 }
 
+/// Extracts a likely 4–8 digit OTP / verification code from a message when context words
+/// (`otp`, `code`, `pin`, `verification`, `verify`) appear nearby.
+pub fn extract_otp_code(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let has_hint = ["otp", "code", "pin", "verif", "passcode", "token", "2fa"]
+        .iter()
+        .any(|kw| lower.contains(kw));
+    if !has_hint {
+        return None;
+    }
+    text.split(|c: char| !c.is_ascii_digit())
+        .find(|seg| (4..=8).contains(&seg.len()))
+        .map(str::to_owned)
+}
+
 /// Summary of one file accepted/skipped/rejected inside `POST /v1/transfer/bundle`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BundleFileEntry {
@@ -502,5 +520,12 @@ mod tests {
             QrPairingPayload::parse(missing_pin),
             Err(QrPayloadError::MissingField("one_time_pin"))
         );
+    }
+
+    #[test]
+    fn otp_extractor_detects_codes_with_context_only() {
+        assert_eq!(extract_otp_code("Your login OTP is 482910."), Some("482910".into()));
+        assert_eq!(extract_otp_code("Verification code: 9124"), Some("9124".into()));
+        assert_eq!(extract_otp_code("Meeting at 2026 tomorrow"), None);
     }
 }

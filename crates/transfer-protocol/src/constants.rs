@@ -45,6 +45,9 @@ pub const PAIRING_MAX_ATTEMPTS: u32 = 5;
 /// HTTP header carrying the sender's unique device ID.
 pub const HEADER_DEVICE_ID: &str = "x-device-id";
 
+/// HTTP header carrying the per-pair 256-bit secret token (anti-spoofing on public Wi-Fi).
+pub const HEADER_AUTH_TOKEN: &str = "x-auth-token";
+
 /// HTTP header carrying the sender's protocol version.
 pub const HEADER_PROTOCOL_VERSION: &str = "x-protocol-version";
 

@@ -18,13 +18,16 @@ pub struct LocalIdentity {
     pub updated_at: u64,
 }
 
-/// Trusted paired peer with pinned certificate fingerprint.
+/// Trusted paired peer with pinned certificate fingerprint and per-pair auth token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustedPeer {
     pub device_id: String,
     pub display_name: String,
     pub platform: Platform,
     pub cert_sha256: String,
+    /// Per-pair 256-bit hex secret authenticating requests over public Wi-Fi.
+    #[serde(default)]
+    pub auth_token: String,
     pub auto_accept: bool,
     pub save_dir: Option<String>,
     pub last_ip: Option<String>,
@@ -198,6 +201,10 @@ pub struct ChatMessage {
     pub file_blake3: Option<String>,
     pub vault_path: Option<String>,
     pub delivery_status: MessageDeliveryStatus,
+    #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default)]
+    pub reply_to_msg_id: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }

@@ -365,7 +365,8 @@ async fn directory_bundle_streams_120_small_files_and_reclaim_keeps_chat_live() 
 async fn security_rejects_untrusted_peers_corrupt_chunks_and_path_traversal() {
     use transfer_core::identity::build_pinned_http_client;
     use transfer_protocol::constants::{
-        HEADER_CHUNK_BLAKE3, HEADER_CHUNK_INDEX, HEADER_CHUNK_OFFSET, HEADER_DEVICE_ID,
+        HEADER_AUTH_TOKEN, HEADER_CHUNK_BLAKE3, HEADER_CHUNK_INDEX, HEADER_CHUNK_OFFSET,
+        HEADER_DEVICE_ID,
     };
     use transfer_protocol::{
         ChatMessageKind, ChatMessageRequest, ConflictPolicy, FileInitStatus, TransferFileRequest,
@@ -414,14 +415,35 @@ async fn security_rejects_untrusted_peers_corrupt_chunks_and_path_traversal() {
         .status();
     assert_eq!(clip_status, reqwest::StatusCode::FORBIDDEN);
 
-    // 2. Pair legitimately, then test path traversal rejection & corrupt chunk rejection.
+    // 2. Pair legitimately, then test PUBLIC WI-FI SPOOFING (real device_id, wrong/missing token).
     let (pin, _) = recv.pairing.generate_pin();
-    let _paired = pair_with_peer(&send.identity, &send.storage, recv_addr, &pin, None)
+    let paired = pair_with_peer(&send.identity, &send.storage, recv_addr, &pin, None)
         .await
         .unwrap();
+    assert_eq!(paired.auth_token.len(), 64, "256-bit hex auth token must be issued");
+
+    let spoof_status = client
+        .post(format!("https://{recv_addr}/v1/chat/message"))
+        .header(HEADER_DEVICE_ID, &send.identity.device_id)
+        .header(HEADER_AUTH_TOKEN, "0000fake0000token")
+        .json(&ChatMessageRequest {
+            msg_id: "spoof-1".into(),
+            sender_device_id: send.identity.device_id.clone(),
+            sender_name: "Evil Spoofer".into(),
+            kind: ChatMessageKind::Text,
+            body: "spoofed message".into(),
+            sent_at: 1,
+        })
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(spoof_status, reqwest::StatusCode::FORBIDDEN);
 
     let traversal_resp: TransferInitResponse = client
         .post(format!("https://{recv_addr}/v1/transfer/init"))
+        .header(HEADER_DEVICE_ID, &send.identity.device_id)
+        .header(HEADER_AUTH_TOKEN, &paired.auth_token)
         .json(&TransferInitRequest {
             batch_id: "b-sec".into(),
             sender_device_id: send.identity.device_id.clone(),
@@ -448,6 +470,8 @@ async fn security_rejects_untrusted_peers_corrupt_chunks_and_path_traversal() {
     // 3. Valid init followed by a corrupted chunk -> MUST be rejected with 400!
     let ok_init: TransferInitResponse = client
         .post(format!("https://{recv_addr}/v1/transfer/init"))
+        .header(HEADER_DEVICE_ID, &send.identity.device_id)
+        .header(HEADER_AUTH_TOKEN, &paired.auth_token)
         .json(&TransferInitRequest {
             batch_id: "b-corrupt".into(),
             sender_device_id: send.identity.device_id.clone(),
@@ -473,6 +497,8 @@ async fn security_rejects_untrusted_peers_corrupt_chunks_and_path_traversal() {
 
     let bad_chunk_status = client
         .put(format!("https://{recv_addr}/v1/transfer/j-corrupt/chunk"))
+        .header(HEADER_DEVICE_ID, &send.identity.device_id)
+        .header(HEADER_AUTH_TOKEN, &paired.auth_token)
         .header(HEADER_CHUNK_INDEX, "0")
         .header(HEADER_CHUNK_OFFSET, "0")
         .header(HEADER_CHUNK_BLAKE3, "0000000000000000")
@@ -487,6 +513,8 @@ async fn security_rejects_untrusted_peers_corrupt_chunks_and_path_traversal() {
     let good_hash = blake3::hash(b"hello world").to_hex().to_string();
     let good_chunk_status = client
         .put(format!("https://{recv_addr}/v1/transfer/j-corrupt/chunk"))
+        .header(HEADER_DEVICE_ID, &send.identity.device_id)
+        .header(HEADER_AUTH_TOKEN, &paired.auth_token)
         .header(HEADER_CHUNK_INDEX, "0")
         .header(HEADER_CHUNK_OFFSET, "0")
         .header(HEADER_CHUNK_BLAKE3, good_hash)

@@ -13,9 +13,9 @@ use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 use transfer_protocol::constants::{
-    HEADER_CHUNK_BLAKE3, HEADER_CHUNK_INDEX, HEADER_CHUNK_OFFSET, HEADER_DEVICE_ID,
-    HEADER_FILE_ID, HEADER_PROTOCOL_VERSION, MAX_BUNDLE_PAYLOAD_BYTES, PROTOCOL_VERSION,
-    SMALL_FILE_BUNDLE_THRESHOLD_BYTES,
+    HEADER_AUTH_TOKEN, HEADER_CHUNK_BLAKE3, HEADER_CHUNK_INDEX, HEADER_CHUNK_OFFSET,
+    HEADER_DEVICE_ID, HEADER_FILE_ID, HEADER_PROTOCOL_VERSION, MAX_BUNDLE_PAYLOAD_BYTES,
+    PROTOCOL_VERSION, SMALL_FILE_BUNDLE_THRESHOLD_BYTES,
 };
 use transfer_protocol::{
     adaptive_chunk_size, chunk_count, chunk_range, compute_resume_key, sanitize_relative_path,
@@ -152,6 +152,7 @@ pub async fn pair_with_peer(
         display_name: pair_resp.display_name,
         platform: pair_resp.platform,
         cert_sha256: pair_resp.cert_sha256,
+        auth_token: pair_resp.auth_token,
         auto_accept: pair_resp.auto_accept_enabled,
         save_dir: None,
         last_ip: Some(addr.ip().to_string()),
@@ -197,6 +198,8 @@ pub async fn send_chat_message(
         file_blake3: None,
         vault_path: None,
         delivery_status: MessageDeliveryStatus::Sending,
+        is_pinned: false,
+        reply_to_msg_id: None,
         created_at: now,
         updated_at: now,
     };
@@ -265,6 +268,7 @@ async fn deliver_chat_payload(
     let resp = client
         .post(format!("{}/v1/chat/message", base_url(addr)))
         .header(HEADER_DEVICE_ID, &identity.device_id)
+        .header(HEADER_AUTH_TOKEN, &peer.auth_token)
         .header(HEADER_PROTOCOL_VERSION, PROTOCOL_VERSION.to_string())
         .json(&payload)
         .timeout(Duration::from_secs(10))
@@ -292,6 +296,7 @@ pub async fn send_clipboard(
     let resp = client
         .post(format!("{}/v1/clipboard", base_url(addr)))
         .header(HEADER_DEVICE_ID, &identity.device_id)
+        .header(HEADER_AUTH_TOKEN, &peer.auth_token)
         .header(HEADER_PROTOCOL_VERSION, PROTOCOL_VERSION.to_string())
         .json(payload)
         .timeout(Duration::from_secs(10))
@@ -382,6 +387,7 @@ where
     let init_resp = client
         .post(format!("{}/v1/transfer/init", base_url(addr)))
         .header(HEADER_DEVICE_ID, &identity.device_id)
+        .header(HEADER_AUTH_TOKEN, &peer.auth_token)
         .header(HEADER_PROTOCOL_VERSION, PROTOCOL_VERSION.to_string())
         .json(&init_req)
         .send()
@@ -454,6 +460,8 @@ where
             } else {
                 MessageDeliveryStatus::Sending
             },
+            is_pinned: false,
+            reply_to_msg_id: None,
             created_at: now,
             updated_at: now,
         });
@@ -530,6 +538,7 @@ where
             let resp = client
                 .put(format!("{}/v1/transfer/{job_id}/chunk", base_url(addr)))
                 .header(HEADER_DEVICE_ID, &identity.device_id)
+                .header(HEADER_AUTH_TOKEN, &peer.auth_token)
                 .header(HEADER_PROTOCOL_VERSION, PROTOCOL_VERSION.to_string())
                 .header(HEADER_FILE_ID, &job_id)
                 .header(HEADER_CHUNK_INDEX, idx.to_string())
@@ -594,6 +603,7 @@ where
     let commit_resp = client
         .post(format!("{}/v1/transfer/{job_id}/commit", base_url(addr)))
         .header(HEADER_DEVICE_ID, &identity.device_id)
+        .header(HEADER_AUTH_TOKEN, &peer.auth_token)
         .header(HEADER_PROTOCOL_VERSION, PROTOCOL_VERSION.to_string())
         .json(&CommitRequest {
             file_blake3: file_blake3.clone(),
@@ -656,6 +666,7 @@ pub async fn send_small_file_bundle(
     let resp = client
         .post(format!("{}/v1/transfer/bundle", base_url(addr)))
         .header(HEADER_DEVICE_ID, &identity.device_id)
+        .header(HEADER_AUTH_TOKEN, &peer.auth_token)
         .header(HEADER_PROTOCOL_VERSION, PROTOCOL_VERSION.to_string())
         .header("content-type", "application/octet-stream")
         .body(payload)

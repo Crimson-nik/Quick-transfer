@@ -23,7 +23,8 @@ use transfer_protocol::{
 
 const SCHEMA_V1: &str = include_str!("schema.sql");
 const SCHEMA_V2: &str = include_str!("schema_v2.sql");
-const CURRENT_SCHEMA_VERSION: i64 = 2;
+const SCHEMA_V3: &str = include_str!("schema_v3.sql");
+const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 /// Returns current UNIX epoch time in seconds.
 pub fn now_unix_secs() -> u64 {
@@ -108,9 +109,19 @@ impl Storage {
             tx.commit()?;
         }
 
-        if current_version < CURRENT_SCHEMA_VERSION {
+        if current_version < 2 {
             let tx = self.conn.unchecked_transaction()?;
             tx.execute_batch(SCHEMA_V2)?;
+            tx.execute(
+                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (2, ?1)",
+                params![u64_to_i64(now_unix_secs(), "applied_at")?],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < CURRENT_SCHEMA_VERSION {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(SCHEMA_V3)?;
             tx.execute(
                 "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?1, ?2)",
                 params![
@@ -213,13 +224,14 @@ impl Storage {
         self.conn.execute(
             r#"
             INSERT INTO trusted_peers (
-                device_id, display_name, platform, cert_sha256, auto_accept,
+                device_id, display_name, platform, cert_sha256, auth_token, auto_accept,
                 save_dir, last_ip, last_port, last_seen_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
             ON CONFLICT(device_id) DO UPDATE SET
                 display_name = excluded.display_name,
                 platform = excluded.platform,
                 cert_sha256 = excluded.cert_sha256,
+                auth_token = CASE WHEN excluded.auth_token != '' THEN excluded.auth_token ELSE trusted_peers.auth_token END,
                 auto_accept = excluded.auto_accept,
                 save_dir = excluded.save_dir,
                 last_ip = COALESCE(excluded.last_ip, trusted_peers.last_ip),
@@ -231,6 +243,7 @@ impl Storage {
                 peer.display_name,
                 peer.platform.as_str(),
                 peer.cert_sha256,
+                peer.auth_token,
                 if peer.auto_accept { 1 } else { 0 },
                 peer.save_dir,
                 peer.last_ip,
@@ -243,17 +256,18 @@ impl Storage {
 
     fn map_peer(row: &Row<'_>) -> rusqlite::Result<TrustedPeer> {
         let platform_str: String = row.get(2)?;
-        let auto_accept: i64 = row.get(4)?;
-        let last_seen_at: i64 = row.get(8)?;
+        let auto_accept: i64 = row.get(5)?;
+        let last_seen_at: i64 = row.get(9)?;
         Ok(TrustedPeer {
             device_id: row.get(0)?,
             display_name: row.get(1)?,
             platform: Platform::from_wire(&platform_str),
             cert_sha256: row.get(3)?,
+            auth_token: row.get(4)?,
             auto_accept: auto_accept != 0,
-            save_dir: row.get(5)?,
-            last_ip: row.get(6)?,
-            last_port: row.get(7)?,
+            save_dir: row.get(6)?,
+            last_ip: row.get(7)?,
+            last_port: row.get(8)?,
             last_seen_at: last_seen_at.max(0) as u64,
         })
     }
@@ -263,7 +277,7 @@ impl Storage {
         self.conn
             .query_row(
                 r#"
-                SELECT device_id, display_name, platform, cert_sha256, auto_accept,
+                SELECT device_id, display_name, platform, cert_sha256, auth_token, auto_accept,
                        save_dir, last_ip, last_port, last_seen_at
                 FROM trusted_peers WHERE device_id = ?1
                 "#,
@@ -279,7 +293,7 @@ impl Storage {
         self.conn
             .query_row(
                 r#"
-                SELECT device_id, display_name, platform, cert_sha256, auto_accept,
+                SELECT device_id, display_name, platform, cert_sha256, auth_token, auto_accept,
                        save_dir, last_ip, last_port, last_seen_at
                 FROM trusted_peers WHERE cert_sha256 = ?1
                 "#,
@@ -294,7 +308,7 @@ impl Storage {
     pub fn list_peers(&self) -> Result<Vec<TrustedPeer>, StorageError> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT device_id, display_name, platform, cert_sha256, auto_accept,
+            SELECT device_id, display_name, platform, cert_sha256, auth_token, auto_accept,
                    save_dir, last_ip, last_port, last_seen_at
             FROM trusted_peers ORDER BY last_seen_at DESC
             "#,
@@ -718,8 +732,8 @@ impl Storage {
             INSERT OR IGNORE INTO chat_messages (
                 msg_id, peer_id, peer_name, direction, kind, body, job_id,
                 original_filename, mime_type, total_bytes, file_blake3,
-                vault_path, delivery_status, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                vault_path, delivery_status, is_pinned, reply_to_msg_id, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             "#,
             params![
                 msg.msg_id,
@@ -735,6 +749,8 @@ impl Storage {
                 msg.file_blake3,
                 msg.vault_path,
                 msg.delivery_status.as_str(),
+                if msg.is_pinned { 1 } else { 0 },
+                msg.reply_to_msg_id,
                 u64_to_i64(msg.created_at, "created_at")?,
                 u64_to_i64(msg.updated_at, "updated_at")?,
             ],
@@ -747,8 +763,9 @@ impl Storage {
         let kind_str: String = row.get(4)?;
         let total_bytes: Option<i64> = row.get(9)?;
         let status_str: String = row.get(12)?;
-        let created_at: i64 = row.get(13)?;
-        let updated_at: i64 = row.get(14)?;
+        let is_pinned: i64 = row.get(13)?;
+        let created_at: i64 = row.get(15)?;
+        let updated_at: i64 = row.get(16)?;
         Ok(ChatMessage {
             msg_id: row.get(0)?,
             peer_id: row.get(1)?,
@@ -763,6 +780,8 @@ impl Storage {
             file_blake3: row.get(10)?,
             vault_path: row.get(11)?,
             delivery_status: MessageDeliveryStatus::from_wire(&status_str),
+            is_pinned: is_pinned != 0,
+            reply_to_msg_id: row.get(14)?,
             created_at: created_at.max(0) as u64,
             updated_at: updated_at.max(0) as u64,
         })
@@ -775,7 +794,7 @@ impl Storage {
                 r#"
                 SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
                        original_filename, mime_type, total_bytes, file_blake3,
-                       vault_path, delivery_status, created_at, updated_at
+                       vault_path, delivery_status, is_pinned, reply_to_msg_id, created_at, updated_at
                 FROM chat_messages WHERE msg_id = ?1
                 "#,
                 params![msg_id],
@@ -792,7 +811,7 @@ impl Storage {
                 r#"
                 SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
                        original_filename, mime_type, total_bytes, file_blake3,
-                       vault_path, delivery_status, created_at, updated_at
+                       vault_path, delivery_status, is_pinned, reply_to_msg_id, created_at, updated_at
                 FROM chat_messages WHERE job_id = ?1
                 ORDER BY created_at DESC LIMIT 1
                 "#,
@@ -813,7 +832,7 @@ impl Storage {
             r#"
             SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
                    original_filename, mime_type, total_bytes, file_blake3,
-                   vault_path, delivery_status, created_at, updated_at
+                   vault_path, delivery_status, is_pinned, reply_to_msg_id, created_at, updated_at
             FROM (
                 SELECT * FROM chat_messages
                 WHERE peer_id = ?1
@@ -831,13 +850,77 @@ impl Storage {
         Ok(out)
     }
 
+    /// Searches chat messages and attachment filenames inside a peer thread (case-insensitive).
+    pub fn search_chat_messages(
+        &self,
+        peer_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<ChatMessage>, StorageError> {
+        let pattern = format!("%{}%", query.trim());
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
+                   original_filename, mime_type, total_bytes, file_blake3,
+                   vault_path, delivery_status, is_pinned, reply_to_msg_id, created_at, updated_at
+            FROM chat_messages
+            WHERE peer_id = ?1
+              AND (body LIKE ?2 OR COALESCE(original_filename, '') LIKE ?2)
+            ORDER BY created_at DESC
+            LIMIT ?3
+            "#,
+        )?;
+        let rows = stmt.query_map(params![peer_id, pattern, limit as i64], Self::map_chat_message)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Lists pinned/starred messages inside a peer thread.
+    pub fn list_pinned_messages(&self, peer_id: &str) -> Result<Vec<ChatMessage>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
+                   original_filename, mime_type, total_bytes, file_blake3,
+                   vault_path, delivery_status, is_pinned, reply_to_msg_id, created_at, updated_at
+            FROM chat_messages
+            WHERE peer_id = ?1 AND is_pinned = 1
+            ORDER BY created_at DESC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![peer_id], Self::map_chat_message)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Pins or unpins a chat message (e.g. OTPs, links, commands, key files).
+    pub fn set_chat_pinned(&self, msg_id: &str, pinned: bool) -> Result<(), StorageError> {
+        let changed = self.conn.execute(
+            "UPDATE chat_messages SET is_pinned = ?1, updated_at = ?2 WHERE msg_id = ?3",
+            params![
+                if pinned { 1 } else { 0 },
+                u64_to_i64(now_unix_secs(), "updated_at")?,
+                msg_id
+            ],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("chat message '{msg_id}'")));
+        }
+        Ok(())
+    }
+
     /// Lists queued outbound chat messages waiting for a peer to reconnect.
     pub fn list_queued_messages(&self, peer_id: &str) -> Result<Vec<ChatMessage>, StorageError> {
         let mut stmt = self.conn.prepare(
             r#"
             SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
                    original_filename, mime_type, total_bytes, file_blake3,
-                   vault_path, delivery_status, created_at, updated_at
+                   vault_path, delivery_status, is_pinned, reply_to_msg_id, created_at, updated_at
             FROM chat_messages
             WHERE peer_id = ?1 AND direction = 'send' AND delivery_status = 'queued'
             ORDER BY created_at ASC
@@ -1063,7 +1146,7 @@ mod tests {
     #[test]
     fn migrations_are_idempotent_and_identity_persists() {
         let storage = Storage::open_in_memory().unwrap();
-        assert_eq!(storage.schema_version().unwrap(), 2);
+        assert_eq!(storage.schema_version().unwrap(), 3);
 
         let id = LocalIdentity {
             device_id: "local-1".into(),
@@ -1089,6 +1172,7 @@ mod tests {
             display_name: "Pixel".into(),
             platform: Platform::Android,
             cert_sha256: "fp-xyz".into(),
+            auth_token: "tok-secret-123".into(),
             auto_accept: true,
             save_dir: None,
             last_ip: Some("192.168.1.25".into()),
@@ -1212,6 +1296,8 @@ mod tests {
             file_blake3: None,
             vault_path: None,
             delivery_status: MessageDeliveryStatus::Delivered,
+            is_pinned: false,
+            reply_to_msg_id: None,
             created_at: 100,
             updated_at: 100,
         };
@@ -1232,10 +1318,15 @@ mod tests {
             file_blake3: Some("deadbeef".into()),
             vault_path: Some("C:\\nonexistent_vault_path\\sunset.jpg".into()),
             delivery_status: MessageDeliveryStatus::Delivered,
+            is_pinned: false,
+            reply_to_msg_id: Some("m-1".into()),
             created_at: 110,
             updated_at: 110,
         };
         assert!(storage.insert_chat_message(&file_msg).unwrap());
+        storage.set_chat_pinned("m-1", true).unwrap();
+        assert_eq!(storage.list_pinned_messages("pixel-1").unwrap().len(), 1);
+        assert_eq!(storage.search_chat_messages("pixel-1", "sunset", 10).unwrap().len(), 1);
         storage
             .record_file_export("m-2", Some("job-99"), &tmp_str, ExportMode::Move)
             .unwrap();

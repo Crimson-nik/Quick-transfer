@@ -23,6 +23,9 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Private local reference PDFs (never push to GitHub)
+*.pdf
+
 # Graphify ephemeral sidecars (keep graph.json, GRAPH_REPORT.md, graph.html)
 graphify-out/.graphify_*
 graphify-out/cache/

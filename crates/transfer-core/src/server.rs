@@ -22,8 +22,8 @@ use tokio::sync::broadcast;
 use tokio_rustls::TlsAcceptor;
 use tokio_util::sync::CancellationToken;
 use transfer_protocol::constants::{
-    HEADER_CHUNK_BLAKE3, HEADER_CHUNK_INDEX, HEADER_CHUNK_OFFSET, HEADER_DEVICE_ID,
-    PROTOCOL_VERSION,
+    HEADER_AUTH_TOKEN, HEADER_CHUNK_BLAKE3, HEADER_CHUNK_INDEX, HEADER_CHUNK_OFFSET,
+    HEADER_DEVICE_ID, PROTOCOL_VERSION,
 };
 use transfer_protocol::{
     adaptive_chunk_size, chunk_range, compute_resume_key, sanitize_relative_path, BundleFileEntry,
@@ -97,6 +97,75 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+/// Generates a cryptographically random 256-bit hex auth token issued during TLS pairing.
+fn generate_auth_token() -> String {
+    use rand::RngCore;
+    let mut bytes = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+/// Constant-time token equality check preventing timing leaks on public Wi-Fi.
+fn verify_peer_auth_token(peer: &TrustedPeer, headers: &HeaderMap) -> bool {
+    if peer.auth_token.is_empty() {
+        return false;
+    }
+    let Some(provided) = header_str(headers, HEADER_AUTH_TOKEN) else {
+        return false;
+    };
+    let a = blake3::hash(peer.auth_token.as_bytes());
+    let b = blake3::hash(provided.as_bytes());
+    // Constant-time comparison via `blake3::Hash::eq` (uses constant_time_eq internally).
+    a == b
+}
+
+/// Resolves and authenticates a paired peer from `X-Device-Id` + `X-Auth-Token`.
+#[allow(clippy::result_large_err)]
+fn authenticate_peer(
+    state: &ServerState,
+    headers: &HeaderMap,
+    fallback_device_id: Option<&str>,
+) -> Result<TrustedPeer, Response> {
+    let device_id = header_str(headers, HEADER_DEVICE_ID)
+        .or_else(|| fallback_device_id.map(str::to_owned))
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::UNAUTHORIZED,
+                "MISSING_DEVICE_ID",
+                "Missing X-Device-Id header.",
+                None,
+            )
+        })?;
+    let peer = {
+        let storage = state.storage.lock().map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "STORAGE_LOCK",
+                "Local database is temporarily busy.",
+                None,
+            )
+        })?;
+        storage.get_peer(&device_id).ok().flatten()
+    };
+    let Some(peer) = peer else {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "UNTRUSTED_PEER",
+            "Pair this device before communicating.",
+            Some("Connect both devices with a 6-digit code or QR link first."),
+        ));
+    };
+    if !verify_peer_auth_token(&peer, headers) {
+        return Err(api_error(
+            StatusCode::FORBIDDEN,
+            "INVALID_AUTH_TOKEN",
+            "Missing or invalid peer authentication token.",
+            Some("Re-pair these devices to refresh their encrypted trust token."),
+        ));
+    }
+    Ok(peer)
 }
 
 /// Builds the Axum router with all `/v1/*` QuickTransfer endpoints.
@@ -213,11 +282,13 @@ async fn handle_pair(
         );
     }
 
+    let auth_token = generate_auth_token();
     let peer = TrustedPeer {
         device_id: req.device_id,
         display_name: req.display_name,
         platform: req.platform,
         cert_sha256: req.cert_sha256,
+        auth_token: auth_token.clone(),
         auto_accept: state.default_auto_accept,
         save_dir: None,
         last_ip: None,
@@ -256,6 +327,7 @@ async fn handle_pair(
             cert_sha256: state.identity.cert_sha256,
             listen_port: state.bound_port,
             auto_accept_enabled: peer.auto_accept,
+            auth_token,
         }),
     )
         .into_response()
@@ -263,27 +335,12 @@ async fn handle_pair(
 
 async fn handle_transfer_init(
     State(state): State<ServerState>,
+    headers: HeaderMap,
     Json(req): Json<TransferInitRequest>,
 ) -> Response {
-    let trusted_peer = {
-        let Ok(storage) = state.storage.lock() else {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "STORAGE_LOCK",
-                "Local database is temporarily busy.",
-                None,
-            );
-        };
-        storage.get_peer(&req.sender_device_id).ok().flatten()
-    };
-
-    let Some(peer) = trusted_peer else {
-        return api_error(
-            StatusCode::FORBIDDEN,
-            "UNTRUSTED_PEER",
-            "Pair this device before sending files.",
-            Some("Scan the receiver's QR code or run `quicktransfer pair` first."),
-        );
+    let peer = match authenticate_peer(&state, &headers, Some(&req.sender_device_id)) {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
 
     let free_space_bytes = state.vault.available_space_bytes().ok();
@@ -405,6 +462,8 @@ async fn handle_transfer_init(
                     file_blake3: done_job.file_blake3.clone(),
                     vault_path: done_job.local_path,
                     delivery_status: MessageDeliveryStatus::Delivered,
+                    is_pinned: false,
+                    reply_to_msg_id: None,
                     created_at: now,
                     updated_at: now,
                 });
@@ -471,6 +530,8 @@ async fn handle_transfer_init(
                     file_blake3: None,
                     vault_path: None,
                     delivery_status: MessageDeliveryStatus::Sending,
+                    is_pinned: false,
+                    reply_to_msg_id: None,
                     created_at: now,
                     updated_at: now,
                 });
@@ -507,34 +568,9 @@ async fn handle_transfer_bundle(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let Some(sender_id) = header_str(&headers, HEADER_DEVICE_ID) else {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "MISSING_DEVICE_ID",
-            "Missing X-Device-Id header.",
-            None,
-        );
-    };
-
-    let peer = {
-        let Ok(storage) = state.storage.lock() else {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "STORAGE_LOCK",
-                "Local database is temporarily busy.",
-                None,
-            );
-        };
-        storage.get_peer(&sender_id).ok().flatten()
-    };
-
-    let Some(peer) = peer else {
-        return api_error(
-            StatusCode::FORBIDDEN,
-            "UNTRUSTED_PEER",
-            "Pair this device before sending file bundles.",
-            None,
-        );
+    let peer = match authenticate_peer(&state, &headers, None) {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
 
     let decoded = match tokio::task::spawn_blocking(move || decode_bundle(&body)).await {
@@ -682,6 +718,8 @@ async fn handle_transfer_bundle(
                 file_blake3: Some(file.blake3_hex.clone()),
                 vault_path: Some(dest_str.clone()),
                 delivery_status: MessageDeliveryStatus::Delivered,
+                is_pinned: false,
+                reply_to_msg_id: None,
                 created_at: now,
                 updated_at: now,
             });
@@ -725,6 +763,9 @@ async fn handle_upload_chunk(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = authenticate_peer(&state, &headers, None) {
+        return resp;
+    }
     let Some(chunk_index) = header_str(&headers, HEADER_CHUNK_INDEX).and_then(|s| s.parse::<u64>().ok()) else {
         return api_error(
             StatusCode::BAD_REQUEST,
@@ -876,8 +917,12 @@ async fn handle_upload_chunk(
 async fn handle_commit(
     State(state): State<ServerState>,
     AxumPath(job_id): AxumPath<String>,
+    headers: HeaderMap,
     Json(req): Json<CommitRequest>,
 ) -> Response {
+    if let Err(resp) = authenticate_peer(&state, &headers, None) {
+        return resp;
+    }
     let (job, msg_id) = {
         let Ok(storage) = state.storage.lock() else {
             return api_error(
@@ -1050,8 +1095,12 @@ async fn handle_commit(
 async fn handle_cancel(
     State(state): State<ServerState>,
     AxumPath(job_id): AxumPath<String>,
+    headers: HeaderMap,
     Json(req): Json<CancelRequest>,
 ) -> Response {
+    if let Err(resp) = authenticate_peer(&state, &headers, None) {
+        return resp;
+    }
     if let Ok(storage) = state.storage.lock() {
         let _ = storage.update_job_status(&job_id, JobStatus::Cancelled, Some("Cancelled by peer."));
     }
@@ -1066,26 +1115,9 @@ async fn handle_chat_message(
     headers: HeaderMap,
     Json(req): Json<ChatMessageRequest>,
 ) -> Response {
-    let sender_id = header_str(&headers, HEADER_DEVICE_ID).unwrap_or_else(|| req.sender_device_id.clone());
-    let peer = {
-        let Ok(storage) = state.storage.lock() else {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "STORAGE_LOCK",
-                "Local database is temporarily busy.",
-                None,
-            );
-        };
-        storage.get_peer(&sender_id).ok().flatten()
-    };
-
-    let Some(peer) = peer else {
-        return api_error(
-            StatusCode::FORBIDDEN,
-            "UNTRUSTED_PEER",
-            "Pair this device before sending chat messages.",
-            None,
-        );
+    let peer = match authenticate_peer(&state, &headers, Some(&req.sender_device_id)) {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
 
     let now = now_unix_secs();
@@ -1103,6 +1135,8 @@ async fn handle_chat_message(
         file_blake3: None,
         vault_path: None,
         delivery_status: MessageDeliveryStatus::Delivered,
+        is_pinned: false,
+        reply_to_msg_id: None,
         created_at: if req.sent_at > 0 { req.sent_at } else { now },
         updated_at: now,
     };
@@ -1149,34 +1183,9 @@ async fn handle_clipboard(
     headers: HeaderMap,
     Json(payload): Json<ClipboardPayload>,
 ) -> Response {
-    let Some(sender_id) = header_str(&headers, HEADER_DEVICE_ID) else {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "MISSING_DEVICE_ID",
-            "Missing X-Device-Id header.",
-            None,
-        );
-    };
-
-    let peer = {
-        let Ok(storage) = state.storage.lock() else {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "STORAGE_LOCK",
-                "Local database is temporarily busy.",
-                None,
-            );
-        };
-        storage.get_peer(&sender_id).ok().flatten()
-    };
-
-    let Some(peer) = peer else {
-        return api_error(
-            StatusCode::FORBIDDEN,
-            "UNTRUSTED_PEER",
-            "Only paired trusted devices can push clipboard items.",
-            None,
-        );
+    let peer = match authenticate_peer(&state, &headers, None) {
+        Ok(p) => p,
+        Err(resp) => return resp,
     };
 
     let preview = payload
