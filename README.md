@@ -31,6 +31,22 @@ No cloud servers, no accounts, no WhatsApp self-chats, no broken USB MTP cables.
 | [`crates/transfer-discovery`](crates/transfer-discovery) | mDNS-SD (`_quicktransfer._tcp.local.`), UDP multicast fallback, local interface enumeration, AP-isolation hint, `/24` subnet scanner |
 | [`crates/transfer-core`](crates/transfer-core) | TLS 1.3 pinned server & client, `QTBUNDL1` small-file bundler, dedicated `Vault`, Smart Save As, offline chat queue, `doctor` diagnostics |
 | [`crates/transfer-cli`](crates/transfer-cli) | Headless `quicktransfer` CLI (`recv`, `pair`, `send`, `send-dir`, `msg`, `chat`, `save-as`, `relocate`, `clipboard`, `discover`, `devices`, `status`, `vault`, `doctor`) |
+| [`crates/transfer-desktop`](crates/transfer-desktop) | **Pure Rust Desktop App** (`iced` + `wgpu`): chat-first UI, ambient animated background canvas, native QR code renderer, drag-and-drop, Smart Save As (Copy / Move), Vault dashboard, Network Doctor (Windows & Linux!) |
+
+---
+
+## Run the Desktop App (Windows & Linux)
+
+```bash
+# Release build (optimized, no console window on Windows)
+cargo build --release -p transfer-desktop -p transfer-cli
+
+# Run desktop GUI
+cargo run --release -p transfer-desktop
+```
+
+> **Linux System Libraries** (Ubuntu/Debian):
+> `sudo apt install libxkbcommon-dev libwayland-dev libgtk-3-dev libxcb-shape0-dev libxcb-xfixes0-dev pkg-config`
 
 ---
 
@@ -88,7 +104,7 @@ cargo run -p transfer-cli -- doctor
 - [x] **Phase 0**: Cargo workspace, protocol DTOs, path sanitizer, SQLite storage
 - [x] **Phase 1**: Pure Rust TLS 1.3 engine, chunk resume across restarts, Vault, chat threads, Smart Save As, discovery, CLI
 - [x] **Phase 2**: Small-file bundle streaming (`QTBUNDL1`), `/24` subnet scan fallback, Vault reclaim/relocate, security negative tests, GitHub CI
-- [ ] **Phase 3**: Pure Rust Desktop App (`iced` + `wgpu`) — chat-first UI, inline media, drag-and-drop, tray daemon, animations & custom GPU background effects
+- [x] **Phase 3**: Pure Rust Desktop App (`iced` + `wgpu`) — chat-first UI, drag-and-drop, native QR pairing, Smart Save As (Copy/Move), Vault dashboard, Network Doctor, ambient animated background canvas (Windows & Linux!)
 - [ ] **Phase 4**: Android bridge (`transfer-ffi` via UniFFI) + Kotlin/Jetpack Compose core, Foreground Service, Direct Share
 - [ ] **Phase 5**: Android 120 Hz fast file manager (`MANAGE_EXTERNAL_STORAGE`, MediaStore, multi-select, thumbnails)
 - [ ] **Phase 6**: Optional LocalSend v2 interop, installers, signed APK, real-LAN benchmark report

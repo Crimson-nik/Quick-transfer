@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Also check [graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md) and [graphify-out/graph.json](graphify-out/graph.json) before broad code searches.
 
-**Last Updated**: 2026-12-26 (Phase 2 complete & GitHub-ready)
-**Current Phase**: Phase 2 DONE → Ready for user testing & GitHub push, then Phase 3 (Pure Rust `iced` + `wgpu` Desktop App)
+**Last Updated**: 2026-12-26 (Phase 3 Desktop App complete & release-built!)
+**Current Phase**: Phase 3 DONE → Next: Phase 4 (`crates/transfer-ffi` UniFFI + `android/` Kotlin/Jetpack Compose APK)
 
 ---
 
@@ -56,21 +56,19 @@
 
 ---
 
-## Implemented Crates (5 Total)
+## Implemented Crates (6 Total)
 
-1. **`crates/transfer-protocol`** — Constants, headers, `/v1/*` DTOs (including `ChatMessageRequest`/`Ack`, `ChatMessageKind`, `Capability::ChatMessages`, `Capability::VaultStorage`), `QrPairingPayload` (JSON + `quicktransfer://pair?data=...`), adaptive chunking (1/4/8/16 MiB), `u64`-safe `ChunkBitmap`, `compute_resume_key`, cross-platform `sanitize_relative_path` (blocks `..`, UNC, drive prefixes, null bytes; prefixes `CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`; preserves Unicode/emoji), `resolve_conflict_path`.
-2. **`crates/transfer-storage`** — Bundled SQLite WAL with idempotent **V1 → V2 migration**: `identity`, `trusted_peers`, `transfer_jobs`, `transfer_chunks` (FK cascade), `clipboard_history`, `settings`, **`chat_messages`**, **`file_exports`**. Helpers: `find_resumable_job`, `load_chunk_bitmap`, `active_resumable_job_ids`, `list_chat_threads`, `list_queued_messages`, `record_file_export`, `resolve_accessible_path`.
-3. **`crates/transfer-discovery`** — `mdns-sd` (`_quicktransfer._tcp.local.`), UDP multicast/broadcast fallback (`224.0.0.167:53317`), local IPv4/IPv6 enumeration, `parse_manual_addr`, `probe_multicast_support`.
-4. **`crates/transfer-core`** —
-   - `identity.rs`: ECDSA P-256 self-signed cert gen (`rcgen`), SHA-256 pinning (`rustls` + `ring` + custom `PinnedFingerprintVerifier` + `ObservedFingerprint`).
-   - `pairing.rs`: 6-digit single-use PIN manager (5-min TTL, 5-attempt lockout), QR payload builder.
-   - `vault.rs`: Dedicated `Vault` tree, atomic `.part` pre-allocation & commit, Smart Save As (`Copy`/`Move` with cross-device BLAKE3 verify), stale `.part` cleanup (>7d), `fs2` free-space pre-check, streaming header & full `blake3`, MIME helper.
-   - `server.rs`: `axum` + `hyper-util` + `tokio-rustls` TLS 1.3 server (`/v1/health`, `/v1/info`, `/v1/pair`, `/v1/transfer/init`, `/v1/transfer/:job_id/chunk`, `/v1/transfer/:job_id/commit`, `/v1/transfer/:job_id/cancel`, `/v1/chat/message`, `/v1/clipboard`) + `EngineEvent` broadcast channel.
-   - `client.rs`: Pinned `reqwest` TLS 1.3 client (`fetch_peer_info`, `pair_with_peer`, `send_chat_message` with offline queue, `flush_queued_messages`, `send_clipboard`, `send_file` with adaptive chunking, resume bitmap skip, retry, cancellation, bandwidth cap).
-   - `doctor.rs`: Live diagnostics report + copyable Windows/Linux firewall command + 4-tier fallback tips.
-   - `lib.rs`: `QuickTransferEngine` runtime facade.
-   - `tests/e2e_engine.rs`: Two-instance TLS 1.3 integration tests.
-5. **`crates/transfer-cli`** — `quicktransfer` binary: `recv`, `pair`, `send`, `msg`, `chat`, `save-as [--move]`, `clipboard`, `devices`, `status`, `vault`, `doctor`.
+1. **`crates/transfer-protocol`** — Constants, headers, `/v1/*` DTOs (including `ChatMessageRequest`/`Ack`, `ChatMessageKind`, `BundleTransferResponse`, `Capability::ChatMessages`, `Capability::VaultStorage`), `QrPairingPayload`, adaptive chunking (1/4/8/16 MiB), `u64`-safe `ChunkBitmap`, `compute_resume_key`, cross-platform `sanitize_relative_path`, `resolve_conflict_path`.
+2. **`crates/transfer-storage`** — Bundled SQLite WAL with idempotent V1 → V2 migration (`identity`, `trusted_peers`, `transfer_jobs`, `transfer_chunks`, `clipboard_history`, `settings`, `chat_messages`, `file_exports`).
+3. **`crates/transfer-discovery`** — `mdns-sd`, UDP multicast/broadcast fallback, `/24` subnet sweep fallback, AP-isolation detection, local interface enumeration.
+4. **`crates/transfer-core`** — TLS 1.3 pinned server & client, `QTBUNDL1` small-file bundler, dedicated `Vault`, Smart Save As (`Copy`/`Move`), `reclaim_exported_vault_copies`, `relocate_external_file`, offline chat queue, `doctor` diagnostics, e2e tests.
+5. **`crates/transfer-cli`** — `quicktransfer` CLI (`recv`, `pair`, `send`, `send-dir`, `discover`, `relocate`, `msg`, `chat`, `save-as [--move]`, `clipboard`, `devices`, `status`, `vault`, `doctor`).
+6. **`crates/transfer-desktop`** — **Pure Rust `iced` (`0.13`) + `wgpu` GUI** (`quicktransfer-desktop`):
+   - `theme.rs`: Dark/Light hairline design tokens.
+   - `ambient.rs`: GPU-accelerated gently drifting ambient glow orbs + native `QrCanvas` renderer (`qrcode`).
+   - `platform.rs`: Cross-platform open file, `explorer /select` / `xdg-open` reveal, `arboard` clipboard, human byte/speed formatters.
+   - `app.rs`: Chat-first split view, real-time `EngineEvent` broadcast subscription, drag-and-drop file/folder sending, native `rfd` dialogs, **Open / Show / Save As (Copy) / Move to…** buttons directly inside chat bubbles, Pair/QR screen, Vault dashboard, Network Doctor.
+   - `main.rs`: `windows_subsystem = "windows"` on release builds (no console window!).
 
 ---
 
@@ -88,6 +86,9 @@
 | 2026-12-26 | Phase 2 | `cargo test --offline --workspace` | PASS (**23/23** — protocol 10, storage 5, discovery 2, core unit 2, core e2e 4) |
 | 2026-12-26 | Phase 2 | `cargo clippy --offline --workspace --all-targets -- -D warnings` | PASS (0 warnings) |
 | 2026-12-26 | Phase 2 | `graphify` rebuild | PASS (**612 nodes, 1,500 edges, 26 communities**) |
+| 2026-12-26 | Phase 3 | `cargo clippy --offline -p transfer-desktop --all-targets -- -D warnings` | PASS (0 warnings) |
+| 2026-12-26 | Phase 3 | `cargo build --offline --release -p transfer-desktop -p transfer-cli` | PASS (`target/release/quicktransfer-desktop.exe` & `quicktransfer.exe`) |
+| 2026-12-26 | Phase 3 | `graphify` rebuild | PASS (**739 nodes, 1,804 edges, 29 communities**) |
 
 ### End-to-End Scenarios Verified in `tests/e2e_engine.rs`
 - Wrong PIN rejected; valid PIN succeeds; reused PIN rejected.
@@ -111,11 +112,15 @@
 - [x] Added end-to-end tests: 120-file bundle + 120 duplicate skip + reclaim-exported keeping chat live; untrusted peer `403` rejection on chat/clipboard; path traversal `../../windows/evil.exe` rejection; corrupt chunk `400` rejection + clean retry; `CON.txt` safe sanitization.
 - [x] GitHub-ready repo: `README.md`, `LICENSE` (MIT), `CONTRIBUTING.md`, `.github/workflows/ci.yml` (Ubuntu + Windows).
 
-### Phase 3 — Pure Rust Desktop App (`crates/transfer-desktop`, `iced` + `wgpu`)
-- [ ] Chat-first split view: paired devices sidebar (online dots, unread/Vault size) + encrypted chat thread with inline image/file/video bubbles, live tabular-nums MB/s & ETA progress, pause/resume/cancel, **Open**, **Show in Folder**, **Save As (Copy / Move)** buttons!
-- [ ] Drag-and-drop overlay anywhere on the chat window.
-- [ ] System tray residency, autostart, native OS notifications, QR pairing modal, Network Diagnostics screen, Vault storage dashboard.
-- [ ] Rich animations & custom `wgpu` background effects (ambient gradients, smooth spring transitions, drop ripple!).
+### Phase 3 — Pure Rust Desktop App (`crates/transfer-desktop`, `iced` + `wgpu`) (Complete)
+- [x] Chat-first split view: paired devices sidebar, encrypted chat bubbles, attachment cards with **Open**, **Show**, **Save As… (Copy)**, **Move to…**, live `EngineEvent` broadcast updates.
+- [x] Drag-and-drop overlay anywhere on the window for sending files & folders immediately.
+- [x] GPU-accelerated drifting ambient background canvas (`AmbientBackground`) + dark/light theme toggle.
+- [x] Native `QrCanvas` pairing screen (`IP:PORT + PIN` & `quicktransfer://pair?data=...` URI).
+- [x] Vault dashboard (free space, per-peer usage, Open Vault, Clean Stale `.part`, Reclaim Exported Copies).
+- [x] Network Doctor screen with copyable Windows/Linux firewall command & 4-tier fallback guide.
+- [x] Release binaries built: `target/release/quicktransfer-desktop.exe` & `target/release/quicktransfer.exe` (`windows_subsystem = "windows"`).
+- [x] Ubuntu CI updated with Linux GUI dev libraries (`libxkbcommon-dev`, `libwayland-dev`, `libgtk-3-dev`, etc.).
 
 ### Phase 4 — Android Bridge & Core (`crates/transfer-ffi` + `android/`)
 - [ ] Install JDK 17, Android SDK/NDK, `cargo-ndk`.

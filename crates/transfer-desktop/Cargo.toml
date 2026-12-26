@@ -1,0 +1,29 @@
+[package]
+name = "transfer-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Pure Rust desktop GUI for QuickTransfer (iced + wgpu) featuring chat-first file transfers, dedicated Vault, Smart Save As, QR pairing, and animated ambient backgrounds."
+
+[[bin]]
+name = "quicktransfer-desktop"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+arboard.workspace = true
+futures-util.workspace = true
+iced.workspace = true
+open.workspace = true
+qrcode.workspace = true
+rfd.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing-subscriber.workspace = true
+transfer-core = { path = "../transfer-core" }
+transfer-discovery = { path = "../transfer-discovery" }
+transfer-protocol = { path = "../transfer-protocol" }
+transfer-storage = { path = "../transfer-storage" }
