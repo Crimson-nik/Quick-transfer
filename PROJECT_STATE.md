@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Also check [graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md) and [graphify-out/graph.json](graphify-out/graph.json) before broad code searches.
 
-**Last Updated**: 2026-12-26 (Public Wi-Fi 256-bit auth token + Schema V3 + chat pin/search/reply/OTP + `.gitattributes` HTML fix!)
-**Current Phase**: Security & Core Power-Up DONE → **Next prompt: Bottle-Green Frosted-Glass WGSL UI Overhaul** (see `product_and_ui_master_plan.md` artifact!)
+**Last Updated**: 2026-12-26 (Bottle-Green Frosted-Glass UI Overhaul complete & release-built!)
+**Current Phase**: Ready to push to GitHub (APK builds automatically in Actions) & test Windows ↔ Phone ↔ Linux!
 
 ---
 
@@ -99,6 +99,9 @@
 | 2026-12-26 | Security/V3 | `cargo test --offline -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-core` | PASS (**24/24** incl. public Wi-Fi spoof rejection, Schema V3 pin/search/reply, OTP extractor) |
 | 2026-12-26 | Security/V3 | `cargo clippy --offline` (all 7 crates `--all-targets -- -D warnings`) | PASS (0 warnings) |
 | 2026-12-26 | Security/V3 | `graphify` rebuild | PASS (**881 nodes, 2,144 edges, 50 communities**) |
+| 2026-12-26 | Bottle-Green UI | `cargo clippy --offline -p transfer-desktop --all-targets -- -D warnings` | PASS (0 warnings) |
+| 2026-12-26 | Bottle-Green UI | `cargo build --offline --release -p transfer-desktop -p transfer-cli` | PASS (`target/release/quicktransfer-desktop.exe` & `quicktransfer.exe`) |
+| 2026-12-26 | Bottle-Green UI | `graphify` rebuild | PASS (**904 nodes, 2,199 edges, 46 communities**) |
 
 ### End-to-End Scenarios Verified in `tests/e2e_engine.rs`
 - Wrong PIN rejected; valid PIN succeeds; reused PIN rejected.

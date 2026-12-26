@@ -1,19 +1,29 @@
-//! Clean, studio-grade Dark & Light theme tokens with guaranteed high contrast.
+//! Bottle-Green Frosted-Glass design system for QuickTransfer Desktop.
+//!
+//! Dark Mode: Signature deep bottle green -> lighter emerald glassmorphism.
+//! Light Mode: Airy misty sage -> cool jade glass with deep forest ink contrast.
 
 use iced::widget::{button, container, text_input};
-use iced::{Background, Border, Color, Shadow, Theme};
+use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
-/// Complete light/dark semantic color palette with WCAG-strong text contrast.
+/// Complete light/dark semantic color palette with guaranteed contrast.
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub is_dark: bool,
-    pub bg_base: Color,
-    pub bg_sidebar: Color,
-    pub bg_surface: Color,
-    pub bg_elevated: Color,
-    pub bg_bubble_self: Color,
-    pub bg_bubble_peer: Color,
-    pub border: Color,
+    pub grad_top: Color,
+    pub grad_mid: Color,
+    pub grad_bottom: Color,
+    pub aurora_a: Color,
+    pub aurora_b: Color,
+    pub aurora_c: Color,
+    pub grain_color: Color,
+    pub glass_sidebar: Color,
+    pub glass_surface: Color,
+    pub glass_elevated: Color,
+    pub glass_bubble_self: Color,
+    pub glass_bubble_peer: Color,
+    pub hairline: Color,
+    pub hairline_strong: Color,
     pub text_primary: Color,
     pub text_secondary: Color,
     pub text_muted: Color,
@@ -24,55 +34,74 @@ pub struct Palette {
     pub success: Color,
     pub warning: Color,
     pub danger: Color,
-    pub dot_color: Color,
+    pub scrim: Color,
+    pub shadow_color: Color,
 }
 
 impl Palette {
+    /// Signature Bottle Green dark glass palette.
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            bg_base: Color::from_rgb8(13, 16, 23),
-            bg_sidebar: Color::from_rgb8(17, 21, 30),
-            bg_surface: Color::from_rgb8(24, 29, 41),
-            bg_elevated: Color::from_rgb8(33, 40, 56),
-            bg_bubble_self: Color::from_rgb8(15, 118, 110),
-            bg_bubble_peer: Color::from_rgb8(30, 36, 51),
-            border: Color::from_rgba8(148, 163, 184, 0.16),
-            text_primary: Color::from_rgb8(241, 245, 249),
-            text_secondary: Color::from_rgb8(203, 213, 225),
-            text_muted: Color::from_rgb8(148, 163, 184),
-            text_on_accent: Color::from_rgb8(10, 18, 24),
-            accent: Color::from_rgb8(45, 212, 191),
-            accent_hover: Color::from_rgb8(94, 234, 212),
-            accent_soft: Color::from_rgba8(45, 212, 191, 0.14),
+            grad_top: Color::from_rgb8(5, 31, 24),       // #051F18 deep bottle green
+            grad_mid: Color::from_rgb8(10, 54, 42),      // #0A362A rich bottle green
+            grad_bottom: Color::from_rgb8(20, 89, 68),   // #145944 lighter emerald
+            aurora_a: Color::from_rgba8(52, 211, 153, 0.22),
+            aurora_b: Color::from_rgba8(16, 185, 129, 0.18),
+            aurora_c: Color::from_rgba8(110, 231, 183, 0.13),
+            grain_color: Color::from_rgba8(236, 253, 245, 0.025),
+            glass_sidebar: Color::from_rgba8(6, 32, 25, 0.62),
+            glass_surface: Color::from_rgba8(11, 46, 36, 0.56),
+            glass_elevated: Color::from_rgba8(19, 68, 53, 0.68),
+            glass_bubble_self: Color::from_rgba8(16, 122, 92, 0.78),
+            glass_bubble_peer: Color::from_rgba8(13, 52, 41, 0.70),
+            hairline: Color::from_rgba8(167, 243, 208, 0.17),
+            hairline_strong: Color::from_rgba8(110, 231, 183, 0.34),
+            text_primary: Color::from_rgb8(236, 253, 245),   // #ECFDF5 crisp ivory-mint
+            text_secondary: Color::from_rgb8(186, 232, 214),
+            text_muted: Color::from_rgb8(142, 191, 174),
+            text_on_accent: Color::from_rgb8(4, 24, 18),
+            accent: Color::from_rgb8(52, 211, 153),          // #34D399 bright emerald
+            accent_hover: Color::from_rgb8(110, 231, 183),   // #6EE7B7 mint glow
+            accent_soft: Color::from_rgba8(52, 211, 153, 0.16),
             success: Color::from_rgb8(52, 211, 153),
             warning: Color::from_rgb8(251, 191, 36),
             danger: Color::from_rgb8(248, 113, 113),
-            dot_color: Color::from_rgba8(148, 163, 184, 0.09),
+            scrim: Color::from_rgba8(3, 18, 14, 0.62),
+            shadow_color: Color::from_rgba8(0, 10, 7, 0.36),
         }
     }
 
+    /// Misty sage frosted-glass light palette with crisp deep forest ink.
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            bg_base: Color::from_rgb8(243, 246, 250),
-            bg_sidebar: Color::from_rgb8(255, 255, 255),
-            bg_surface: Color::from_rgb8(255, 255, 255),
-            bg_elevated: Color::from_rgb8(241, 245, 249),
-            bg_bubble_self: Color::from_rgb8(13, 148, 136),
-            bg_bubble_peer: Color::from_rgb8(255, 255, 255),
-            border: Color::from_rgb8(219, 226, 236),
-            text_primary: Color::from_rgb8(15, 23, 42),
-            text_secondary: Color::from_rgb8(51, 65, 85),
-            text_muted: Color::from_rgb8(100, 116, 139),
+            grad_top: Color::from_rgb8(234, 244, 240),    // #EAF4F0 misty sage
+            grad_mid: Color::from_rgb8(243, 249, 246),    // #F3F9F6 airy mint-white
+            grad_bottom: Color::from_rgb8(208, 233, 223), // #D0E9DF cool jade wash
+            aurora_a: Color::from_rgba8(52, 211, 153, 0.24),
+            aurora_b: Color::from_rgba8(13, 148, 110, 0.16),
+            aurora_c: Color::from_rgba8(167, 243, 208, 0.30),
+            grain_color: Color::from_rgba8(6, 40, 30, 0.02),
+            glass_sidebar: Color::from_rgba8(255, 255, 255, 0.62),
+            glass_surface: Color::from_rgba8(255, 255, 255, 0.66),
+            glass_elevated: Color::from_rgba8(255, 255, 255, 0.84),
+            glass_bubble_self: Color::from_rgba8(13, 110, 82, 0.90),
+            glass_bubble_peer: Color::from_rgba8(255, 255, 255, 0.80),
+            hairline: Color::from_rgba8(10, 62, 47, 0.13),
+            hairline_strong: Color::from_rgba8(13, 110, 82, 0.32),
+            text_primary: Color::from_rgb8(6, 40, 30),    // #06281E deep forest ink
+            text_secondary: Color::from_rgb8(36, 80, 66),
+            text_muted: Color::from_rgb8(76, 117, 103),
             text_on_accent: Color::WHITE,
-            accent: Color::from_rgb8(13, 148, 136),
-            accent_hover: Color::from_rgb8(15, 118, 110),
-            accent_soft: Color::from_rgba8(13, 148, 136, 0.12),
-            success: Color::from_rgb8(5, 150, 105),
+            accent: Color::from_rgb8(13, 110, 82),        // #0D6E52 rich bottle green
+            accent_hover: Color::from_rgb8(16, 138, 103),
+            accent_soft: Color::from_rgba8(13, 110, 82, 0.11),
+            success: Color::from_rgb8(5, 122, 85),
             warning: Color::from_rgb8(180, 83, 9),
-            danger: Color::from_rgb8(220, 38, 38),
-            dot_color: Color::from_rgba8(15, 23, 42, 0.06),
+            danger: Color::from_rgb8(210, 42, 42),
+            scrim: Color::from_rgba8(6, 36, 27, 0.35),
+            shadow_color: Color::from_rgba8(6, 40, 30, 0.10),
         }
     }
 
@@ -84,16 +113,16 @@ impl Palette {
         }
     }
 
-    /// Converts this palette into a real `iced::Theme` so default widgets never lose contrast.
+    /// Real `iced::Theme` so native scrollbars/progress bars match the Bottle-Green mood.
     pub fn to_iced_theme(self) -> Theme {
         Theme::custom(
             if self.is_dark {
-                "QuickTransfer Dark".to_owned()
+                "Bottle Green Dark".to_owned()
             } else {
-                "QuickTransfer Light".to_owned()
+                "Misty Sage Light".to_owned()
             },
             iced::theme::Palette {
-                background: self.bg_base,
+                background: self.grad_top,
                 text: self.text_primary,
                 primary: self.accent,
                 success: self.success,
@@ -103,49 +132,88 @@ impl Palette {
     }
 }
 
-pub fn sidebar_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+pub fn frosted_sidebar(p: Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(p.bg_sidebar)),
+        background: Some(Background::Color(p.glass_sidebar)),
         border: Border {
-            color: p.border,
+            color: p.hairline,
             width: 1.0,
             radius: 0.0.into(),
         },
-        shadow: Shadow::default(),
-        text_color: Some(p.text_primary),
-    }
-}
-
-pub fn card_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
-    move |_| container::Style {
-        background: Some(Background::Color(p.bg_surface)),
-        border: Border {
-            color: p.border,
-            width: 1.0,
-            radius: 12.0.into(),
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(4.0, 0.0),
+            blur_radius: 24.0,
         },
-        shadow: Shadow::default(),
         text_color: Some(p.text_primary),
     }
 }
 
-pub fn bubble_style(p: Palette, is_self: bool) -> impl Fn(&Theme) -> container::Style {
+pub fn frosted_card(p: Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(if is_self {
-            p.bg_bubble_self
+        background: Some(Background::Color(p.glass_surface)),
+        border: Border {
+            color: p.hairline,
+            width: 1.0,
+            radius: 16.0.into(),
+        },
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(0.0, 8.0),
+            blur_radius: 26.0,
+        },
+        text_color: Some(p.text_primary),
+    }
+}
+
+pub fn frosted_bento(p: Palette, highlight: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if highlight {
+            p.glass_elevated
         } else {
-            p.bg_bubble_peer
+            p.glass_surface
         })),
         border: Border {
-            color: if is_self {
-                Color::TRANSPARENT
+            color: if highlight {
+                p.hairline_strong
             } else {
-                p.border
+                p.hairline
             },
             width: 1.0,
-            radius: 12.0.into(),
+            radius: 18.0.into(),
         },
-        shadow: Shadow::default(),
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(0.0, 10.0),
+            blur_radius: 28.0,
+        },
+        text_color: Some(p.text_primary),
+    }
+}
+
+pub fn frosted_bubble(p: Palette, is_self: bool, pinned: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(if is_self {
+            p.glass_bubble_self
+        } else {
+            p.glass_bubble_peer
+        })),
+        border: Border {
+            color: if pinned {
+                p.accent
+            } else if is_self {
+                Color::from_rgba8(167, 243, 208, 0.28)
+            } else {
+                p.hairline
+            },
+            width: if pinned { 1.5 } else { 1.0 },
+            radius: 16.0.into(),
+        },
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 14.0,
+        },
         text_color: Some(if is_self {
             Color::WHITE
         } else {
@@ -154,17 +222,45 @@ pub fn bubble_style(p: Palette, is_self: bool) -> impl Fn(&Theme) -> container::
     }
 }
 
-pub fn drop_overlay_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+pub fn toast_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(Color::from_rgba(
-            p.accent.r, p.accent.g, p.accent.b, 0.14,
-        ))),
+        background: Some(Background::Color(p.glass_elevated)),
+        border: Border {
+            color: p.hairline_strong,
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        shadow: Shadow {
+            color: p.shadow_color,
+            offset: Vector::new(0.0, 10.0),
+            blur_radius: 28.0,
+        },
+        text_color: Some(p.text_primary),
+    }
+}
+
+pub fn scrim_overlay(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.scrim)),
+        border: Border::default(),
+        shadow: Shadow::default(),
+        text_color: Some(p.text_primary),
+    }
+}
+
+pub fn drop_card_style(p: Palette) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(p.glass_elevated)),
         border: Border {
             color: p.accent,
             width: 2.0,
-            radius: 14.0.into(),
+            radius: 22.0.into(),
         },
-        shadow: Shadow::default(),
+        shadow: Shadow {
+            color: Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.28),
+            offset: Vector::new(0.0, 12.0),
+            blur_radius: 36.0,
+        },
         text_color: Some(p.text_primary),
     }
 }
@@ -175,39 +271,47 @@ pub fn badge_style(bg: Color, text_color: Color) -> impl Fn(&Theme) -> container
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 6.0.into(),
+            radius: 999.0.into(),
         },
         shadow: Shadow::default(),
         text_color: Some(text_color),
     }
 }
 
+/// Primary button with subtle hover glow & tactile press feel.
 pub fn primary_button(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => p.accent_hover,
-            _ => p.accent,
+        let (bg, y_off, blur) = match status {
+            button::Status::Hovered => (p.accent_hover, -1.5, 18.0),
+            button::Status::Pressed => (p.accent, 1.0, 6.0),
+            _ => (p.accent, 0.0, 12.0),
         };
         button::Style {
             background: Some(Background::Color(bg)),
             text_color: p.text_on_accent,
             border: Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 8.0.into(),
+                color: Color::from_rgba8(236, 253, 245, if p.is_dark { 0.22 } else { 0.0 }),
+                width: 1.0,
+                radius: 10.0.into(),
             },
-            shadow: Shadow::default(),
+            shadow: Shadow {
+                color: Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.30),
+                offset: Vector::new(0.0, 4.0 + y_off),
+                blur_radius: blur,
+            },
         }
     }
 }
 
+/// Glass sidebar / tab button with hover lift & crisp active emerald highlight.
 pub fn nav_button(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let bg = if active {
             p.accent_soft
         } else {
             match status {
-                button::Status::Hovered | button::Status::Pressed => p.bg_elevated,
+                button::Status::Hovered => p.glass_elevated,
+                button::Status::Pressed => p.accent_soft,
                 _ => Color::TRANSPARENT,
             }
         };
@@ -216,49 +320,64 @@ pub fn nav_button(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -
             text_color: if active { p.accent } else { p.text_secondary },
             border: Border {
                 color: if active {
-                    Color::from_rgba(p.accent.r, p.accent.g, p.accent.b, 0.35)
+                    p.hairline_strong
+                } else if status == button::Status::Hovered {
+                    p.hairline
                 } else {
                     Color::TRANSPARENT
                 },
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: 10.0.into(),
             },
             shadow: Shadow::default(),
         }
     }
 }
 
-pub fn chip_button(p: Palette) -> impl Fn(&Theme, button::Status) -> button::Style {
+/// Frosted micro-action chip button (Open / Show / Save a Copy / Pin / Copy OTP).
+pub fn chip_button(p: Palette, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
-        let bg = match status {
-            button::Status::Hovered | button::Status::Pressed => p.accent_soft,
-            _ => p.bg_elevated,
+        let bg = if active {
+            p.accent_soft
+        } else {
+            match status {
+                button::Status::Hovered => p.accent_soft,
+                button::Status::Pressed => p.glass_elevated,
+                _ => p.glass_elevated,
+            }
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: p.text_primary,
+            text_color: if active { p.accent } else { p.text_primary },
             border: Border {
-                color: p.border,
+                color: if active {
+                    p.accent
+                } else if status == button::Status::Hovered {
+                    p.hairline_strong
+                } else {
+                    p.hairline
+                },
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: 999.0.into(),
             },
             shadow: Shadow::default(),
         }
     }
 }
 
-pub fn input_style(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+pub fn frosted_input(p: Palette) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
     move |_, status| {
         let border_color = match status {
             text_input::Status::Focused => p.accent,
-            _ => p.border,
+            text_input::Status::Hovered => p.hairline_strong,
+            _ => p.hairline,
         };
         text_input::Style {
-            background: Background::Color(p.bg_elevated),
+            background: Background::Color(p.glass_elevated),
             border: Border {
                 color: border_color,
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: 10.0.into(),
             },
             icon: p.text_muted,
             placeholder: p.text_muted,

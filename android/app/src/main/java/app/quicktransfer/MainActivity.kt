@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -22,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -32,12 +34,20 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
-private val DarkBg = Color(0xFF0D1017)
-private val DarkCard = Color(0xFF181D29)
-private val DarkAccent = Color(0xFF2DD4BF)
-private val LightBg = Color(0xFFF3F6FA)
-private val LightCard = Color(0xFFFFFFFF)
-private val LightAccent = Color(0xFF0D9488)
+// Bottle Green Frosted-Glass Palette (mirrors Desktop!)
+private val DarkBg = Color(0xFF051F18)
+private val DarkBgMid = Color(0xFF0A362A)
+private val DarkBgEnd = Color(0xFF145944)
+private val DarkCard = Color(0xA60B2E24)
+private val DarkAccent = Color(0xFF34D399)
+private val DarkHairline = Color(0x2EA7F3D0)
+
+private val LightBg = Color(0xFFEAF4F0)
+private val LightBgMid = Color(0xFFF3F9F6)
+private val LightBgEnd = Color(0xFFD0E9DF)
+private val LightCard = Color(0xC2FFFFFF)
+private val LightAccent = Color(0xFF0D6E52)
+private val LightHairline = Color(0x240A3E2F)
 
 data class PeerItem(
     val deviceId: String,
@@ -71,11 +81,11 @@ class MainActivity : ComponentActivity() {
             val scheme = if (isDark) {
                 darkColorScheme(
                     primary = DarkAccent,
-                    onPrimary = Color(0xFF0A1218),
+                    onPrimary = Color(0xFF041812),
                     background = DarkBg,
                     surface = DarkCard,
-                    onBackground = Color(0xFFF1F5F9),
-                    onSurface = Color(0xFFF1F5F9),
+                    onBackground = Color(0xFFECFDF5),
+                    onSurface = Color(0xFFECFDF5),
                 )
             } else {
                 lightColorScheme(
@@ -83,8 +93,8 @@ class MainActivity : ComponentActivity() {
                     onPrimary = Color.White,
                     background = LightBg,
                     surface = LightCard,
-                    onBackground = Color(0xFF0F172A),
-                    onSurface = Color(0xFF0F172A),
+                    onBackground = Color(0xFF06281E),
+                    onSurface = Color(0xFF06281E),
                 )
             }
 
@@ -267,8 +277,16 @@ fun QuickTransferScreen(
         }
     }
 
+    val bgBrush = if (isDark) {
+        Brush.verticalGradient(listOf(DarkBg, DarkBgMid, DarkBgEnd))
+    } else {
+        Brush.verticalGradient(listOf(LightBg, LightBgMid, LightBgEnd))
+    }
+    val glassBorder = BorderStroke(1.dp, if (isDark) DarkHairline else LightHairline)
+
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = Color.Transparent,
+        modifier = Modifier.fillMaxSize().background(bgBrush),
         bottomBar = {
             if (selectedPeer == null) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
@@ -418,8 +436,9 @@ fun QuickTransferScreen(
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(peers, key = { it.deviceId }) { p ->
                                     Surface(
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         color = MaterialTheme.colorScheme.surface,
+                                        border = glassBorder,
                                         modifier = Modifier.fillMaxWidth().clickable {
                                             selectedPeer = p
                                             refreshMessages(p.deviceId)

@@ -72,10 +72,10 @@
     "semantic_hash": "520b0a122246c9dcedcca59397013173"
   },
   "PROJECT_STATE.md": {
-    "mtime": 1798252753.0148458,
-    "seen": 1798252770.916161,
-    "ast_hash": "5c2ae49b83c79795a772db72588b4ca4",
-    "semantic_hash": "5c2ae49b83c79795a772db72588b4ca4"
+    "mtime": 1798253174.6366415,
+    "seen": 1798253192.2200592,
+    "ast_hash": "b6bd9bfd507a964a71260614f22ebf79",
+    "semantic_hash": "b6bd9bfd507a964a71260614f22ebf79"
   },
   "LAN File Transfer & Android File Manager \u2014 Master Blueprint.pdf": {
     "mtime": 1797925481.3608384,
@@ -204,16 +204,16 @@
     "semantic_hash": "04b5f6faa98439ec3b8bf7770882845b"
   },
   "crates/transfer-desktop/src/ambient.rs": {
-    "mtime": 1798251737.7797916,
-    "seen": 1798252146.984852,
-    "ast_hash": "3b4e9bde8cdd34c7d4c307c8887154f3",
-    "semantic_hash": "3b4e9bde8cdd34c7d4c307c8887154f3"
+    "mtime": 1798253093.7659807,
+    "seen": 1798253192.219986,
+    "ast_hash": "5911332ed7e65ea497f0aa1dd6d04b9a",
+    "semantic_hash": "5911332ed7e65ea497f0aa1dd6d04b9a"
   },
   "crates/transfer-desktop/src/app.rs": {
-    "mtime": 1798251844.69248,
-    "seen": 1798252146.9848545,
-    "ast_hash": "d2426048bafb6fb733799dfb898a9c77",
-    "semantic_hash": "d2426048bafb6fb733799dfb898a9c77"
+    "mtime": 1798253019.2712684,
+    "seen": 1798253192.2199907,
+    "ast_hash": "faab872827b9040abf647dbef9c8eaf2",
+    "semantic_hash": "faab872827b9040abf647dbef9c8eaf2"
   },
   "crates/transfer-desktop/src/main.rs": {
     "mtime": 1798250663.4512558,
@@ -228,10 +228,10 @@
     "semantic_hash": "340ae00ed55f5a4b533494fa578a5bea"
   },
   "crates/transfer-desktop/src/theme.rs": {
-    "mtime": 1798251845.0493765,
-    "seen": 1798252146.9848638,
-    "ast_hash": "438498709431f3bf645840897369701b",
-    "semantic_hash": "438498709431f3bf645840897369701b"
+    "mtime": 1798252947.4994338,
+    "seen": 1798253192.2200003,
+    "ast_hash": "14388dc12e9f8aad902a46d10a1006aa",
+    "semantic_hash": "14388dc12e9f8aad902a46d10a1006aa"
   },
   ".github/workflows/android-apk.yml": {
     "mtime": 1798251913.8751738,
@@ -246,10 +246,10 @@
     "semantic_hash": "ef53e0340bfd047dc387b1ce967dd8cf"
   },
   "android/app/src/main/java/app/quicktransfer/MainActivity.kt": {
-    "mtime": 1798251913.5184686,
-    "seen": 1798252146.9847822,
-    "ast_hash": "787e3a40837fd4130d39f890443356c3",
-    "semantic_hash": "787e3a40837fd4130d39f890443356c3"
+    "mtime": 1798253045.997228,
+    "seen": 1798253192.2199132,
+    "ast_hash": "baca7ceaad9bd46f21d6fff97b04154e",
+    "semantic_hash": "baca7ceaad9bd46f21d6fff97b04154e"
   },
   "android/app/src/main/java/app/quicktransfer/QuickTransferBridge.kt": {
     "mtime": 1798251912.4302044,
