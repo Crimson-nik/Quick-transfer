@@ -1,0 +1,27 @@
+# Build artifacts
+/target
+**/node_modules
+**/dist
+android/.gradle
+android/**/build
+android/local.properties
+
+# Local runtime & temporary transfer data
+*.part
+.transfer_tmp/
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Graphify ephemeral sidecars (keep graph.json, GRAPH_REPORT.md, graph.html)
+graphify-out/.graphify_*
+graphify-out/cache/
+graphify-out/needs_update

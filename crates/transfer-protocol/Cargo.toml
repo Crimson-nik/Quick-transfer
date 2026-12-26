@@ -1,0 +1,17 @@
+[package]
+name = "transfer-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Shared wire protocol DTOs, headers, adaptive chunking, resume bitmaps, and path sanitization for QuickTransfer."
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+blake3.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
