@@ -13,9 +13,10 @@ use std::sync::{Arc, OnceLock};
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
 use transfer_core::{
-    pair_with_peer, send_file, EngineConfig, QuickTransferEngine, SendOptions,
+    flush_queued_messages, pair_with_payload, pair_with_peer, poll_pair_request,
+    request_pair_with_peer, send_file, EngineConfig, QuickTransferEngine, SendOptions,
 };
-use transfer_discovery::parse_manual_addr;
+use transfer_discovery::{list_lan_ipv4_strings, parse_manual_addr};
 use transfer_protocol::{ConflictPolicy, QrPairingPayload, DEFAULT_PORT};
 use transfer_storage::{ExportMode, TrustedPeer};
 
@@ -219,26 +220,175 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativePairUri(
     };
     let out = match (get_engine(), QrPairingPayload::parse(&uri)) {
         (Ok(engine), Ok(payload)) => {
-            if let Some(ip) = payload.ip_list.first() {
-                match format!("{ip}:{}", payload.port).parse::<SocketAddr>() {
-                    Ok(addr) => match rt().block_on(pair_with_peer(
-                        &engine.identity,
-                        &engine.storage,
-                        addr,
-                        &payload.one_time_pin,
-                        Some(&payload.cert_sha256),
-                    )) {
-                        Ok(peer) => json_ok(peer),
-                        Err(e) => json_err(e.to_string()),
-                    },
-                    Err(e) => json_err(e.to_string()),
-                }
-            } else {
-                json_err("Pairing URI has no LAN IP address.")
+            match rt().block_on(pair_with_payload(&engine.identity, &engine.storage, &payload)) {
+                Ok(peer) => json_ok(peer),
+                Err(e) => json_err(e.to_string()),
             }
         }
         (Err(e), _) => json_err(e),
         (_, Err(e)) => json_err(e.to_string()),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeGetLocalIps(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    to_jstring(&mut env, &json_ok(list_lan_ipv4_strings()))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeListDiscovered(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = match get_engine() {
+        Ok(engine) => json_ok(engine.discovered_peers()),
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeScanNetwork(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = match get_engine() {
+        Ok(engine) => {
+            let found = rt().block_on(engine.scan_nearby_peers());
+            json_ok(found)
+        }
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeRequestPair(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr_str: JString,
+    expected_fp: JString,
+) -> jstring {
+    let addr_raw = match get_str(&mut env, &addr_str) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let fp_raw = get_str(&mut env, &expected_fp).unwrap_or_default();
+    let fp_opt = if fp_raw.trim().is_empty() {
+        None
+    } else {
+        Some(fp_raw.trim())
+    };
+    let out = match (get_engine(), parse_manual_addr(&addr_raw, DEFAULT_PORT)) {
+        (Ok(engine), Ok(addr)) => match rt().block_on(request_pair_with_peer(
+            &engine.identity,
+            addr,
+            fp_opt,
+        )) {
+            Ok((init, pinned_fp)) => json_ok(serde_json::json!({
+                "request_id": init.request_id,
+                "sas_code": init.sas_code,
+                "status": init.status,
+                "pinned_fp": pinned_fp,
+                "addr": addr.to_string(),
+            })),
+            Err(e) => json_err(e.to_string()),
+        },
+        (Err(e), _) => json_err(e),
+        (_, Err(e)) => json_err(e.to_string()),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativePollPairStatus(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr_str: JString,
+    pinned_fp: JString,
+    request_id: JString,
+) -> jstring {
+    let addr_raw = match get_str(&mut env, &addr_str) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let fp = match get_str(&mut env, &pinned_fp) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let req_id = match get_str(&mut env, &request_id) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let out = match (get_engine(), parse_manual_addr(&addr_raw, DEFAULT_PORT)) {
+        (Ok(engine), Ok(addr)) => match rt().block_on(poll_pair_request(
+            &engine.storage,
+            addr,
+            fp.trim(),
+            req_id.trim(),
+        )) {
+            Ok((status, peer_opt)) => {
+                if let Some(ref peer) = peer_opt {
+                    let _ = rt().block_on(flush_queued_messages(
+                        &engine.identity,
+                        &engine.storage,
+                        peer,
+                        addr,
+                    ));
+                }
+                json_ok(serde_json::json!({
+                    "status": status,
+                    "peer": peer_opt,
+                }))
+            }
+            Err(e) => json_err(e.to_string()),
+        },
+        (Err(e), _) => json_err(e),
+        (_, Err(e)) => json_err(e.to_string()),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeListPendingPairs(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = match get_engine() {
+        Ok(engine) => json_ok(engine.list_pending_pairs()),
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeRespondPair(
+    mut env: JNIEnv,
+    _class: JClass,
+    request_id: JString,
+    accept: jni::sys::jboolean,
+) -> jstring {
+    let req_id = match get_str(&mut env, &request_id) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let out = match get_engine() {
+        Ok(engine) => {
+            if accept != 0 {
+                match engine.accept_pair_request(req_id.trim()) {
+                    Ok(peer) => json_ok(serde_json::json!({ "accepted": true, "peer": peer })),
+                    Err(e) => json_err(e.to_string()),
+                }
+            } else {
+                let declined = engine.decline_pair_request(req_id.trim());
+                json_ok(serde_json::json!({ "accepted": false, "declined": declined }))
+            }
+        }
+        Err(e) => json_err(e),
     };
     to_jstring(&mut env, &out)
 }

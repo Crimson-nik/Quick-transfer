@@ -122,6 +122,70 @@ pub struct PairResponse {
     pub auth_token: String,
 }
 
+/// Request payload for textbook 1-tap LAN pairing (`POST /v1/pair/request`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairInitRequest {
+    pub device_id: String,
+    pub display_name: String,
+    pub platform: Platform,
+    pub cert_sha256: String,
+    pub listen_port: u16,
+}
+
+/// Status of a pending in-app pairing request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PairRequestStatus {
+    Pending,
+    Accepted,
+    Declined,
+    Expired,
+}
+
+/// Immediate response returned by `POST /v1/pair/request`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairInitResponse {
+    pub request_id: String,
+    /// Symmetric 6-digit visual verification code displayed identically on both screens.
+    pub sas_code: String,
+    pub status: PairRequestStatus,
+}
+
+/// Poll response returned by `GET /v1/pair/request/:request_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairStatusResponse {
+    pub request_id: String,
+    pub status: PairRequestStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pair_response: Option<PairResponse>,
+}
+
+/// UI-friendly snapshot of an incoming 1-tap pairing prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingPairRequestView {
+    pub request_id: String,
+    pub device_id: String,
+    pub display_name: String,
+    pub platform: Platform,
+    pub cert_sha256: String,
+    pub sas_code: String,
+    pub remote_ip: Option<String>,
+    pub listen_port: u16,
+    pub created_at: u64,
+}
+
+/// Computes a symmetric 6-digit Short Authentication String (SAS) from both TLS
+/// certificate SHA-256 fingerprints so users can visually confirm no MITM is present.
+pub fn compute_sas_code(fp_a: &str, fp_b: &str) -> String {
+    let a = fp_a.trim().to_ascii_lowercase();
+    let b = fp_b.trim().to_ascii_lowercase();
+    let (first, second) = if a <= b { (a, b) } else { (b, a) };
+    let hash = blake3::hash(format!("{first}|{second}").as_bytes());
+    let bytes = hash.as_bytes();
+    let n = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) % 1_000_000;
+    format!("{n:06}")
+}
+
 /// Errors produced when decoding a QR pairing payload.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum QrPayloadError {
@@ -527,5 +591,14 @@ mod tests {
         assert_eq!(extract_otp_code("Your login OTP is 482910."), Some("482910".into()));
         assert_eq!(extract_otp_code("Verification code: 9124"), Some("9124".into()));
         assert_eq!(extract_otp_code("Meeting at 2026 tomorrow"), None);
+    }
+
+    #[test]
+    fn sas_code_is_symmetric_six_digits() {
+        let a = compute_sas_code("AABB11", "CCDD22");
+        let b = compute_sas_code("ccdd22", "aabb11");
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 6);
+        assert!(a.chars().all(|c| c.is_ascii_digit()));
     }
 }

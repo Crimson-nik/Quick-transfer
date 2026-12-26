@@ -10,14 +10,14 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindowBuilder};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use transfer_core::{
-    flush_queued_messages, pair_with_peer, send_clipboard, send_directory, send_file,
-    short_fingerprint, DoctorReport, EngineConfig, EngineEvent, QuickTransferEngine, SendOptions,
-    Vault,
+    flush_queued_messages, pair_with_payload, pair_with_peer, poll_pair_request,
+    request_pair_with_peer, send_clipboard, send_directory, send_file, short_fingerprint,
+    DoctorReport, EngineConfig, EngineEvent, QuickTransferEngine, SendOptions, Vault,
 };
-use transfer_discovery::list_lan_ipv4_strings;
+use transfer_discovery::{list_lan_ipv4_strings, DiscoveredPeer};
 use transfer_protocol::{
-    extract_otp_code, ChatMessageKind, ClipboardKind, ClipboardPayload, QrPairingPayload,
-    DEFAULT_PORT,
+    extract_otp_code, ChatMessageKind, ClipboardKind, ClipboardPayload, PairRequestStatus,
+    PendingPairRequestView, QrPairingPayload, DEFAULT_PORT,
 };
 use transfer_storage::{ChatMessage, ChatThreadSummary, ExportMode, TrustedPeer};
 
@@ -203,10 +203,32 @@ struct QrResponse {
 }
 
 #[derive(Debug, Clone, Serialize)]
+struct FirewallStatus {
+    allowed: bool,
+    profile: String,
+    detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct OutgoingPairResponse {
+    request_id: String,
+    sas_code: String,
+    pinned_fp: String,
+    addr: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PairPollResult {
+    status: PairRequestStatus,
+    peer: Option<TrustedPeer>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct ToastEvent {
     title: String,
     description: String,
     peer_id: Option<String>,
+    kind: Option<String>,
 }
 
 fn get_engine(state: &AppState) -> Result<Arc<QuickTransferEngine>, String> {
@@ -273,6 +295,15 @@ fn spawn_event_forwarder(
                                 title: "Device connected".into(),
                                 description: peer.display_name,
                                 peer_id: Some(peer.device_id),
+                                kind: Some("paired".into()),
+                            });
+                        }
+                        Ok(EngineEvent::PairRequestReceived { request }) => {
+                            let _ = app.emit("qt-event", ToastEvent {
+                                title: format!("{} wants to connect", request.display_name),
+                                description: format!("Confirm code {}", request.sas_code),
+                                peer_id: None,
+                                kind: Some("pair_request".into()),
                             });
                         }
                         Ok(EngineEvent::ChatMessageReceived { message }) => {
@@ -281,6 +312,7 @@ fn spawn_event_forwarder(
                                 title: format!("Message from {}", message.peer_name),
                                 description: preview,
                                 peer_id: Some(message.peer_id),
+                                kind: Some("chat".into()),
                             });
                         }
                         Ok(EngineEvent::TransferCompleted { peer_id, rel_path, total_bytes, .. }) => {
@@ -288,6 +320,7 @@ fn spawn_event_forwarder(
                                 title: "File received".into(),
                                 description: format!("{rel_path} ({})", format_bytes(total_bytes)),
                                 peer_id: Some(peer_id),
+                                kind: Some("file".into()),
                             });
                         }
                         Ok(EngineEvent::ClipboardReceived { peer_name, preview, .. }) => {
@@ -295,6 +328,7 @@ fn spawn_event_forwarder(
                                 title: format!("Clipboard from {peer_name}"),
                                 description: preview,
                                 peer_id: None,
+                                kind: Some("clipboard".into()),
                             });
                         }
                         Ok(EngineEvent::TransferProgress { .. }) => {}
@@ -642,32 +676,188 @@ async fn pair_manual(
 async fn pair_uri(state: State<'_, AppState>, uri: String) -> Result<TrustedPeer, String> {
     let engine = get_engine(&state)?;
     let payload = QrPairingPayload::parse(&uri).map_err(|e| e.to_string())?;
-    if payload.ip_list.is_empty() {
-        return Err("Connect link does not contain any reachable IP addresses.".into());
-    }
-    let mut last_err = String::from("Could not reach device.");
-    for ip_str in &payload.ip_list {
-        let Ok(ip) = ip_str.parse() else { continue };
-        let sock_addr = SocketAddr::new(ip, payload.port);
-        match pair_with_peer(
-            &engine.identity,
-            &engine.storage,
-            sock_addr,
-            &payload.one_time_pin,
-            Some(&payload.cert_sha256),
-        )
+    let peer = pair_with_payload(&engine.identity, &engine.storage, &payload)
         .await
-        {
-            Ok(peer) => {
-                let _ =
-                    flush_queued_messages(&engine.identity, &engine.storage, &peer, sock_addr)
-                        .await;
-                return Ok(peer);
-            }
-            Err(e) => last_err = e.to_string(),
+        .map_err(|e| e.to_string())?;
+    if let Some(ip_str) = &peer.last_ip {
+        if let Ok(ip) = ip_str.parse() {
+            let sock = SocketAddr::new(ip, peer.last_port.unwrap_or(payload.port));
+            let _ = flush_queued_messages(&engine.identity, &engine.storage, &peer, sock).await;
         }
     }
-    Err(last_err)
+    Ok(peer)
+}
+
+#[tauri::command]
+fn list_discovered(state: State<'_, AppState>) -> Result<Vec<DiscoveredPeer>, String> {
+    let engine = get_engine(&state)?;
+    Ok(engine.discovered_peers())
+}
+
+#[tauri::command]
+async fn scan_network(state: State<'_, AppState>) -> Result<Vec<DiscoveredPeer>, String> {
+    let engine = get_engine(&state)?;
+    Ok(engine.scan_nearby_peers().await)
+}
+
+#[tauri::command]
+async fn request_pair(
+    state: State<'_, AppState>,
+    addr: String,
+    expected_fp: String,
+) -> Result<OutgoingPairResponse, String> {
+    let engine = get_engine(&state)?;
+    let sock_addr = parse_socket_addr(&addr)?;
+    let fp_opt = if expected_fp.trim().is_empty() {
+        None
+    } else {
+        Some(expected_fp.trim())
+    };
+    let (init, pinned_fp) = request_pair_with_peer(&engine.identity, sock_addr, fp_opt)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(OutgoingPairResponse {
+        request_id: init.request_id,
+        sas_code: init.sas_code,
+        pinned_fp,
+        addr: sock_addr.to_string(),
+    })
+}
+
+#[tauri::command]
+async fn poll_pair_status(
+    state: State<'_, AppState>,
+    addr: String,
+    pinned_fp: String,
+    request_id: String,
+) -> Result<PairPollResult, String> {
+    let engine = get_engine(&state)?;
+    let sock_addr = parse_socket_addr(&addr)?;
+    let (status, peer) = poll_pair_request(&engine.storage, sock_addr, pinned_fp.trim(), request_id.trim())
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(ref p) = peer {
+        let _ = flush_queued_messages(&engine.identity, &engine.storage, p, sock_addr).await;
+    }
+    Ok(PairPollResult { status, peer })
+}
+
+#[tauri::command]
+fn list_pending_pairs(state: State<'_, AppState>) -> Result<Vec<PendingPairRequestView>, String> {
+    let engine = get_engine(&state)?;
+    Ok(engine.list_pending_pairs())
+}
+
+#[tauri::command]
+fn respond_pair(
+    state: State<'_, AppState>,
+    request_id: String,
+    accept: bool,
+) -> Result<Option<TrustedPeer>, String> {
+    let engine = get_engine(&state)?;
+    if accept {
+        engine
+            .accept_pair_request(request_id.trim())
+            .map(Some)
+            .map_err(|e| e.to_string())
+    } else {
+        engine.decline_pair_request(request_id.trim());
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+fn check_firewall() -> FirewallStatus {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let rules_ok = std::process::Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(Get-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' } | Measure-Object).Count",
+            ])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0)
+            >= 2;
+
+        let profile = std::process::Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(Get-NetConnectionProfile | Select-Object -First 1 -ExpandProperty NetworkCategory) -as [string]",
+            ])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Unknown".to_owned());
+
+        let detail = if rules_ok {
+            format!("Allowed for TCP {DEFAULT_PORT} & UDP 53317 ({profile} network).")
+        } else if profile.eq_ignore_ascii_case("Public") {
+            "Windows Firewall blocks incoming phone connections on Public / Hotspot Wi-Fi.".to_owned()
+        } else {
+            format!("Add firewall rules so phones can reach port {DEFAULT_PORT} ({profile} network).")
+        };
+
+        FirewallStatus {
+            allowed: rules_ok,
+            profile,
+            detail,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        FirewallStatus {
+            allowed: true,
+            profile: "Linux/macOS".to_owned(),
+            detail: format!("Ensure TCP {DEFAULT_PORT} and UDP 53317 are allowed if using ufw/firewalld."),
+        }
+    }
+}
+
+#[tauri::command]
+fn allow_firewall() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = format!(
+            "Remove-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue; \
+             New-NetFirewallRule -DisplayName 'QuickTransfer TCP {DEFAULT_PORT}' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {DEFAULT_PORT} -Profile Any; \
+             New-NetFirewallRule -DisplayName 'QuickTransfer UDP 53317' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 53317 -Profile Any; \
+             New-NetFirewallRule -DisplayName 'QuickTransfer mDNS 5353' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Profile Any"
+        );
+        let status = std::process::Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-NoProfile",
+                "-Command",
+                &format!(
+                    "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','{}'",
+                    script.replace('\'', "''")
+                ),
+            ])
+            .status()
+            .map_err(|e| format!("Could not launch firewall prompt: {e}"))?;
+        if status.success() {
+            Ok("Windows Firewall updated for TCP 53318, UDP 53317, and mDNS 5353!".to_owned())
+        } else {
+            Err("Firewall permission was cancelled or failed.".to_owned())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(format!("Run: sudo ufw allow {DEFAULT_PORT}/tcp && sudo ufw allow 53317/udp"))
+    }
 }
 
 #[tauri::command]
@@ -937,6 +1127,14 @@ fn main() {
             pick_and_send_folder,
             pair_manual,
             pair_uri,
+            list_discovered,
+            scan_network,
+            request_pair,
+            poll_pair_status,
+            list_pending_pairs,
+            respond_pair,
+            check_firewall,
+            allow_firewall,
             push_clipboard,
             write_clipboard,
             open_path,

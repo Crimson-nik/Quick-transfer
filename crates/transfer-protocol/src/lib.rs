@@ -18,11 +18,12 @@ pub use constants::{
     UDP_DISCOVERY_PORT,
 };
 pub use dto::{
-    extract_otp_code, BundleFileEntry, BundleTransferResponse, CancelRequest, Capability,
-    ChatMessageAck, ChatMessageKind, ChatMessageRequest, ChunkAck, ClipboardKind, ClipboardPayload,
-    CommitRequest, CommitResponse, ConflictPolicy, DeviceInfo, ErrorResponse, FileInitDecision,
-    FileInitStatus, HealthResponse, PairRequest, PairResponse, Platform, QrPairingPayload,
-    TransferFileRequest, TransferInitRequest, TransferInitResponse,
+    compute_sas_code, extract_otp_code, BundleFileEntry, BundleTransferResponse, CancelRequest,
+    Capability, ChatMessageAck, ChatMessageKind, ChatMessageRequest, ChunkAck, ClipboardKind,
+    ClipboardPayload, CommitRequest, CommitResponse, ConflictPolicy, DeviceInfo, ErrorResponse,
+    FileInitDecision, FileInitStatus, HealthResponse, PairInitRequest, PairInitResponse,
+    PairRequest, PairRequestStatus, PairResponse, PairStatusResponse, PendingPairRequestView,
+    Platform, QrPairingPayload, TransferFileRequest, TransferInitRequest, TransferInitResponse,
 };
 pub use sanitize::{
     resolve_conflict_path, sanitize_filename, sanitize_relative_path, SanitizeError,

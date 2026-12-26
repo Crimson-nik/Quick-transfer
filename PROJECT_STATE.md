@@ -3,7 +3,7 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Local knowledge graph lives in `graphify-out/` (ignored by git so GitHub language stats stay accurate).
 
-**Last Updated**: 2026-12-26 (Tauri v2 + React + WebGL2 `<Topography />` Desktop UI overhaul, Android CI fix, local-only `graphify-out/`)
+**Last Updated**: 2026-12-26 (Textbook 1-Tap Pairing + Hotspot Discovery + Android QR Scanner/Deep-Link + Frameless Titlebar + 97 MB Lean RAM Optimization)
 **Current Phase**: Ready to push to GitHub (APK builds automatically in Actions) & test Windows ↔ Phone ↔ Linux!
 
 ---
@@ -83,6 +83,10 @@
 | 2026-12-26 | Tauri v2 UI | `cargo test --offline -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-core` | PASS (**24/24** — protocol 11, storage 5, discovery 2, core unit 2, core e2e 4) |
 | 2026-12-26 | Tauri v2 UI | `cargo clippy --offline --workspace --all-targets -- -D warnings` | PASS (**0 warnings across all 7 crates**, `unsafe_code = "forbid"` preserved) |
 | 2026-12-26 | Tauri v2 UI | `cargo build --offline --release -p transfer-desktop -p transfer-cli` (with `custom-protocol`) | PASS (`target/release/quicktransfer-desktop.exe` & `target/release/quicktransfer.exe`) |
+| 2026-12-26 | 1-Tap Pairing + Hotspot + Lean RAM | `npm run build` (`crates/transfer-desktop/frontend`) | PASS (`dist/` 378 KB JS, built in 3.88s) |
+| 2026-12-26 | 1-Tap Pairing + Hotspot + Lean RAM | `cargo clippy --offline --workspace --all-targets -- -D warnings` | PASS (**0 warnings across all 7 crates**) |
+| 2026-12-26 | 1-Tap Pairing + Hotspot + Lean RAM | `cargo test --offline -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-core` | PASS (**26/26** — protocol 12, storage 5, discovery 3, core unit 2, core e2e 4) |
+| 2026-12-26 | 1-Tap Pairing + Hotspot + Lean RAM | Release exe PrivateWS RAM probe (`no env vars`, outside sandbox) | PASS (**97.1 MB total**, Rust core **4.7 MB**, GPU proc **16.8 MB** — down from 271–446 MB!) |
 
 ---
 

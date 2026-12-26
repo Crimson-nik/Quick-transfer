@@ -14,6 +14,13 @@ object QuickTransferBridge {
 
     external fun nativeStart(displayName: String, vaultDir: String): String
     external fun nativeGetQr(): String
+    external fun nativeGetLocalIps(): String
+    external fun nativeListDiscovered(): String
+    external fun nativeScanNetwork(): String
+    external fun nativeRequestPair(addr: String, expectedFp: String): String
+    external fun nativePollPairStatus(addr: String, pinnedFp: String, requestId: String): String
+    external fun nativeListPendingPairs(): String
+    external fun nativeRespondPair(requestId: String, accept: Boolean): String
     external fun nativePairManual(addr: String, pin: String): String
     external fun nativePairUri(uri: String): String
     external fun nativeListPeers(): String
@@ -27,6 +34,23 @@ object QuickTransferBridge {
         withContext(Dispatchers.IO) { nativeStart(displayName, vaultDir) }
 
     suspend fun getQr(): String = withContext(Dispatchers.IO) { nativeGetQr() }
+
+    suspend fun getLocalIps(): String = withContext(Dispatchers.IO) { nativeGetLocalIps() }
+
+    suspend fun listDiscovered(): String = withContext(Dispatchers.IO) { nativeListDiscovered() }
+
+    suspend fun scanNetwork(): String = withContext(Dispatchers.IO) { nativeScanNetwork() }
+
+    suspend fun requestPair(addr: String, expectedFp: String = ""): String =
+        withContext(Dispatchers.IO) { nativeRequestPair(addr, expectedFp) }
+
+    suspend fun pollPairStatus(addr: String, pinnedFp: String, requestId: String): String =
+        withContext(Dispatchers.IO) { nativePollPairStatus(addr, pinnedFp, requestId) }
+
+    suspend fun listPendingPairs(): String = withContext(Dispatchers.IO) { nativeListPendingPairs() }
+
+    suspend fun respondPair(requestId: String, accept: Boolean): String =
+        withContext(Dispatchers.IO) { nativeRespondPair(requestId, accept) }
 
     suspend fun pairManual(addr: String, pin: String): String =
         withContext(Dispatchers.IO) { nativePairManual(addr, pin) }

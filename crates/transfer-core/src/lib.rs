@@ -13,9 +13,10 @@ pub mod vault;
 
 pub use bundle::{collect_directory_files, decode_bundle, encode_bundle, DecodedBundleFile};
 pub use client::{
-    fetch_peer_info, flush_queued_messages, pair_with_peer, send_chat_message, send_clipboard,
-    send_directory, send_file, send_small_file_bundle, SendDirectorySummary, SendFileResult,
-    SendOptions, TransferProgress,
+    fetch_peer_info, flush_queued_messages, pair_with_payload, pair_with_peer, poll_pair_request,
+    request_pair_with_peer, scan_lan_peers, send_chat_message, send_clipboard, send_directory,
+    send_file, send_small_file_bundle, SendDirectorySummary, SendFileResult, SendOptions,
+    TransferProgress,
 };
 pub use doctor::{run_doctor, CheckStatus, DoctorCheck, DoctorReport};
 pub use error::EngineError;
@@ -34,8 +35,12 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use transfer_discovery::{DiscoveryService, LocalAdvertisement};
-use transfer_protocol::{QrPairingPayload, DEFAULT_PORT};
-use transfer_storage::{ChatMessage, ExportMode, LocalIdentity, Storage, TrustedPeer};
+use transfer_protocol::{
+    PairResponse, PendingPairRequestView, QrPairingPayload, DEFAULT_PORT,
+};
+use transfer_storage::{
+    now_unix_secs, ChatMessage, ExportMode, LocalIdentity, Storage, TrustedPeer,
+};
 
 /// Configuration options for starting a `QuickTransferEngine` instance.
 #[derive(Debug, Clone)]
@@ -175,6 +180,71 @@ impl QuickTransferEngine {
             .as_ref()
             .map(DiscoveryService::list_peers)
             .unwrap_or_default()
+    }
+
+    /// Runs an active `/24` subnet scan and registers any discovered QuickTransfer peers.
+    pub async fn scan_nearby_peers(&self) -> Vec<transfer_discovery::DiscoveredPeer> {
+        let found = scan_lan_peers(self.bound_addr.port(), &self.identity.device_id).await;
+        if let Some(disc) = &self.discovery {
+            for p in &found {
+                disc.upsert_manual_peer(p.clone());
+            }
+        }
+        self.discovered_peers()
+    }
+
+    /// Lists active incoming 1-tap pairing prompts waiting for approval.
+    pub fn list_pending_pairs(&self) -> Vec<PendingPairRequestView> {
+        self.pairing.list_pending()
+    }
+
+    /// Accepts an incoming 1-tap pairing request, generating a 256-bit `auth_token` and pinning the peer.
+    pub fn accept_pair_request(&self, request_id: &str) -> Result<TrustedPeer, EngineError> {
+        let pending = self
+            .pairing
+            .list_pending()
+            .into_iter()
+            .find(|r| r.request_id == request_id)
+            .ok_or_else(|| EngineError::Pairing("Pairing request expired or already handled.".into()))?;
+
+        let auth_token = server::generate_auth_token();
+        let peer = TrustedPeer {
+            device_id: pending.device_id.clone(),
+            display_name: pending.display_name.clone(),
+            platform: pending.platform,
+            cert_sha256: pending.cert_sha256.clone(),
+            auth_token: auth_token.clone(),
+            auto_accept: true,
+            save_dir: None,
+            last_ip: pending.remote_ip.clone(),
+            last_port: Some(pending.listen_port),
+            last_seen_at: now_unix_secs(),
+        };
+        {
+            let store = self
+                .storage
+                .lock()
+                .map_err(|_| EngineError::NotFound("Storage lock poisoned.".into()))?;
+            store.upsert_peer(&peer)?;
+        }
+        let resp = PairResponse {
+            accepted: true,
+            device_id: self.identity.device_id.clone(),
+            display_name: self.identity.display_name.clone(),
+            platform: self.identity.platform,
+            cert_sha256: self.identity.cert_sha256.clone(),
+            listen_port: self.bound_addr.port(),
+            auto_accept_enabled: true,
+            auth_token,
+        };
+        let _ = self.pairing.approve_request(request_id, resp);
+        let _ = self.events.send(EngineEvent::PeerPaired { peer: peer.clone() });
+        Ok(peer)
+    }
+
+    /// Declines an incoming 1-tap pairing request.
+    pub fn decline_pair_request(&self, request_id: &str) -> bool {
+        self.pairing.decline_request(request_id)
     }
 
     /// Lists all paired trusted peers.

@@ -15,7 +15,7 @@ use axum::{Json, Router};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ConnBuilder;
 use hyper_util::service::TowerToHyperService;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
@@ -29,8 +29,9 @@ use transfer_protocol::{
     adaptive_chunk_size, chunk_range, compute_resume_key, sanitize_relative_path, BundleFileEntry,
     BundleTransferResponse, CancelRequest, Capability, ChatMessageAck, ChatMessageKind,
     ChatMessageRequest, ChunkAck, ClipboardPayload, CommitRequest, CommitResponse, ConflictPolicy,
-    DeviceInfo, ErrorResponse, FileInitDecision, FileInitStatus, HealthResponse, PairRequest,
-    PairResponse, TransferInitRequest, TransferInitResponse,
+    DeviceInfo, ErrorResponse, FileInitDecision, FileInitStatus, HealthResponse, PairInitRequest,
+    PairInitResponse, PairRequest, PairRequestStatus, PairResponse, PendingPairRequestView,
+    TransferInitRequest, TransferInitResponse,
 };
 use transfer_storage::{
     now_unix_secs, ChatMessage, JobStatus, LocalIdentity, MessageDeliveryStatus, Storage,
@@ -43,6 +44,9 @@ use uuid::Uuid;
 pub enum EngineEvent {
     PeerPaired {
         peer: TrustedPeer,
+    },
+    PairRequestReceived {
+        request: PendingPairRequestView,
     },
     ChatMessageReceived {
         message: ChatMessage,
@@ -99,8 +103,12 @@ fn header_str(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Injected TCP remote IP so pairing endpoints remember the peer's real Wi-Fi/Hotspot IP.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerRemoteIp(pub IpAddr);
+
 /// Generates a cryptographically random 256-bit hex auth token issued during TLS pairing.
-fn generate_auth_token() -> String {
+pub(crate) fn generate_auth_token() -> String {
     use rand::RngCore;
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut bytes);
@@ -174,6 +182,8 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/health", get(handle_health))
         .route("/v1/info", get(handle_info))
         .route("/v1/pair", post(handle_pair))
+        .route("/v1/pair/request", post(handle_pair_request))
+        .route("/v1/pair/request/:request_id", get(handle_pair_status))
         .route("/v1/transfer/init", post(handle_transfer_init))
         .route(
             "/v1/transfer/bundle",
@@ -213,10 +223,12 @@ pub async fn start_https_server(
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 accepted = listener.accept() => {
-                    let Ok((stream, _remote_addr)) = accepted else { continue };
+                    let Ok((stream, remote_addr)) = accepted else { continue };
                     let _ = stream.set_nodelay(true);
                     let acceptor = acceptor.clone();
-                    let router = router.clone();
+                    let router = router
+                        .clone()
+                        .layer(axum::Extension(PeerRemoteIp(remote_addr.ip())));
                     tokio::spawn(async move {
                         let Ok(tls_stream) = acceptor.accept(stream).await else { return };
                         let io = TokioIo::new(tls_stream);
@@ -263,6 +275,7 @@ async fn handle_info(State(state): State<ServerState>) -> Json<DeviceInfo> {
 
 async fn handle_pair(
     State(state): State<ServerState>,
+    remote_ip: Option<axum::Extension<PeerRemoteIp>>,
     Json(req): Json<PairRequest>,
 ) -> Response {
     if let Err(reason) = state.pairing.verify_and_consume(&req.one_time_pin) {
@@ -291,7 +304,7 @@ async fn handle_pair(
         auth_token: auth_token.clone(),
         auto_accept: state.default_auto_accept,
         save_dir: None,
-        last_ip: None,
+        last_ip: remote_ip.map(|ext| ext.0 .0.to_string()),
         last_port: Some(req.listen_port),
         last_seen_at: now_unix_secs(),
     };
@@ -331,6 +344,55 @@ async fn handle_pair(
         }),
     )
         .into_response()
+}
+
+async fn handle_pair_request(
+    State(state): State<ServerState>,
+    remote_ip: Option<axum::Extension<PeerRemoteIp>>,
+    Json(req): Json<PairInitRequest>,
+) -> Response {
+    if req.device_id.trim().is_empty() || req.cert_sha256.trim().is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_PAIR_REQUEST",
+            "Missing device ID or certificate fingerprint.",
+            None,
+        );
+    }
+    let ip = remote_ip.map(|ext| ext.0 .0);
+    match state
+        .pairing
+        .submit_request(&state.identity.cert_sha256, req, ip)
+    {
+        Ok(view) => {
+            let _ = state.events.send(EngineEvent::PairRequestReceived {
+                request: view.clone(),
+            });
+            (
+                StatusCode::OK,
+                Json(PairInitResponse {
+                    request_id: view.request_id,
+                    sas_code: view.sas_code,
+                    status: PairRequestStatus::Pending,
+                }),
+            )
+                .into_response()
+        }
+        Err(reason) => api_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "PAIR_BUSY",
+            reason,
+            Some("Wait a few seconds and try connecting again."),
+        ),
+    }
+}
+
+async fn handle_pair_status(
+    State(state): State<ServerState>,
+    AxumPath(request_id): AxumPath<String>,
+) -> Response {
+    let status = state.pairing.poll_status(&request_id);
+    (StatusCode::OK, Json(status)).into_response()
 }
 
 async fn handle_transfer_init(

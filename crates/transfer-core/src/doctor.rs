@@ -123,7 +123,7 @@ pub fn run_doctor(vault: &Vault, listen_port: u16) -> DoctorReport {
 
     let firewall_command = if cfg!(target_os = "windows") {
         format!(
-            "netsh advfirewall firewall add rule name=\"QuickTransfer\" dir=in action=allow protocol=TCP localport={listen_port}"
+            "netsh advfirewall firewall add rule name=\"QuickTransfer TCP\" dir=in action=allow profile=any protocol=TCP localport={listen_port} & netsh advfirewall firewall add rule name=\"QuickTransfer UDP\" dir=in action=allow profile=any protocol=UDP localport=53317"
         )
     } else if cfg!(target_os = "linux") {
         format!("sudo ufw allow {listen_port}/tcp && sudo ufw allow 53317/udp")

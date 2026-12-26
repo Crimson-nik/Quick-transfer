@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AnimatePresence, motion } from 'motion/react';
 import QRCode from 'qrcode';
 import {
@@ -14,17 +15,23 @@ import {
   HardDrive,
   Laptop,
   Link2,
+  Minus,
   Moon,
   Pin,
   Plus,
   RefreshCw,
   Search,
   Settings,
+  ShieldAlert,
+  ShieldCheck,
   Smartphone,
   Sparkles,
+  Square,
   Sun,
   Trash2,
   Upload,
+  Wifi,
+  X,
 } from 'lucide-react';
 import Topography from './components/Topography.jsx';
 import FoldSend from './components/FoldSend.jsx';
@@ -70,7 +77,16 @@ export default function App() {
   const [doctor, setDoctor] = useState(null);
   const [dragHover, setDragHover] = useState(false);
   const [toasts, setToasts] = useState([]);
+  const [discovered, setDiscovered] = useState([]);
+  const [isScanning, setIsScanning] = useState(false);
+  const [pendingPairs, setPendingPairs] = useState([]);
+  const [outgoingPair, setOutgoingPair] = useState(null);
+  const [firewall, setFirewall] = useState({ allowed: true, profile: '', detail: '' });
   const chatEndRef = useRef(null);
+  const appWindow = useRef(null);
+  if (!appWindow.current) {
+    try { appWindow.current = getCurrentWindow(); } catch {}
+  }
 
   const notify = useCallback((title, description = '') => {
     const id = `${Date.now()}-${Math.random()}`;
@@ -123,12 +139,32 @@ export default function App() {
     }
   }, []);
 
+  const refreshNearby = useCallback(async () => {
+    try {
+      const [found, pending] = await Promise.all([
+        invoke('list_discovered').catch(() => []),
+        invoke('list_pending_pairs').catch(() => []),
+      ]);
+      setDiscovered(found || []);
+      setPendingPairs(pending || []);
+    } catch {}
+  }, []);
+
+  const refreshFirewall = useCallback(async () => {
+    try {
+      const fw = await invoke('check_firewall');
+      setFirewall(fw);
+    } catch {}
+  }, []);
+
   useEffect(() => {
     let unlistenEngine;
     let unlistenDrag;
     (async () => {
       const snap = await loadSnapshot();
       await refreshQr();
+      await refreshNearby();
+      await refreshFirewall();
       if (snap?.peers?.length > 0) {
         setActivePeerId(snap.peers[0].device_id);
         setView('chat');
@@ -138,6 +174,7 @@ export default function App() {
           const payload = ev.payload || {};
           if (payload.title) notify(payload.title, payload.description || '');
           loadSnapshot();
+          refreshNearby();
           if (payload.peer_id) {
             setActivePeerId(curr => {
               if (curr === payload.peer_id) loadMessages(curr, '', 'all');
@@ -180,7 +217,52 @@ export default function App() {
       unlistenEngine?.();
       unlistenDrag?.();
     };
-  }, [loadSnapshot, loadMessages, refreshQr, notify]);
+  }, [loadSnapshot, loadMessages, refreshQr, refreshNearby, refreshFirewall, notify]);
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      refreshNearby();
+    }, 2000);
+    return () => clearInterval(id);
+  }, [refreshNearby]);
+
+  useEffect(() => {
+    if (!outgoingPair) return undefined;
+    let cancelled = false;
+    const poll = async () => {
+      while (!cancelled) {
+        await new Promise(r => setTimeout(r, 1200));
+        if (cancelled) break;
+        try {
+          const res = await invoke('poll_pair_status', {
+            addr: outgoingPair.addr,
+            pinnedFp: outgoingPair.pinned_fp,
+            requestId: outgoingPair.request_id,
+          });
+          if (res.status === 'accepted' && res.peer) {
+            setOutgoingPair(null);
+            notify('Connected!', res.peer.display_name);
+            await loadSnapshot();
+            setActivePeerId(res.peer.device_id);
+            setView('chat');
+            return;
+          }
+          if (res.status === 'declined') {
+            setOutgoingPair(null);
+            notify('Request declined', `${outgoingPair.peerName} declined pairing.`);
+            return;
+          }
+          if (res.status === 'expired') {
+            setOutgoingPair(null);
+            notify('Request expired', 'Tap the device again to retry.');
+            return;
+          }
+        } catch {}
+      }
+    };
+    poll();
+    return () => { cancelled = true; };
+  }, [outgoingPair, loadSnapshot, notify]);
 
   useEffect(() => {
     if (view === 'chat' && activePeerId) {
@@ -308,33 +390,103 @@ export default function App() {
     }
   };
 
+  const handleScanNetwork = async () => {
+    setIsScanning(true);
+    try {
+      const found = await invoke('scan_network');
+      setDiscovered(found || []);
+      notify(
+        found?.length ? 'Scan complete' : 'No devices found yet',
+        found?.length
+          ? `Found ${found.length} device(s) on Wi-Fi / hotspot.`
+          : 'Make sure QuickTransfer is open on your phone on the same Wi-Fi/hotspot.',
+      );
+    } catch (e) {
+      notify('Scan failed', String(e));
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  const handleRequestPair = async d => {
+    try {
+      const res = await invoke('request_pair', {
+        addr: `${d.ip}:${d.port}`,
+        expectedFp: d.cert_sha256 || '',
+      });
+      setOutgoingPair({ ...res, peerName: d.display_name });
+    } catch (e) {
+      notify('Could not reach device', String(e));
+    }
+  };
+
+  const handleRespondPair = async (reqId, accept) => {
+    try {
+      const peer = await invoke('respond_pair', { requestId: reqId, accept });
+      await refreshNearby();
+      if (accept && peer) {
+        notify('Connected!', peer.display_name);
+        await loadSnapshot();
+        setActivePeerId(peer.device_id);
+        setView('chat');
+      }
+    } catch (e) {
+      notify('Pair error', String(e));
+    }
+  };
+
+  const handleAllowFirewall = async () => {
+    try {
+      const msg = await invoke('allow_firewall');
+      notify('Firewall updated!', msg);
+      await refreshFirewall();
+    } catch (e) {
+      notify('Firewall update cancelled', String(e));
+    }
+  };
+
   const isLight = theme === 'light';
 
   return (
     <div className="app-root">
-      {/* Live interactive 3D WebGL2 Topography background */}
+      {/* Live ultra-lean animated cobalt Topography background */}
       <div className="bg-layer">
         <Topography
           color={isLight ? '#3358d4' : '#4f7cff'}
-          lineCount={22}
+          lineCount={18}
           lineWidth={1.15}
           elevation={1}
-          foreground={0.2}
-          tilt={32}
-          speed={0.22}
-          direction="forward"
+          speed={0.2}
           morph={0.18}
-          glow={isLight ? 0.25 : 0.62}
-          depthOfField={0.35}
-          fog={0.38}
-          brightness={isLight ? 0.72 : 0.92}
-          opacity={isLight ? 0.42 : 0.85}
+          opacity={isLight ? 0.45 : 0.85}
           mouseInteraction
-          hoverEffect="lift"
           clickEffect="pulse"
           lightMode={isLight}
         />
       </div>
+
+      {/* Integrated Custom Frameless Titlebar */}
+      <header className="titlebar" data-tauri-drag-region>
+        <div className="titlebar-left" data-tauri-drag-region>
+          <span className="titlebar-mark">QT</span>
+          <span>QuickTransfer</span>
+          <span className={`status-dot${state.ready ? '' : ' error'}`} style={{ marginLeft: 4 }} />
+          <span style={{ opacity: 0.7, fontWeight: 500 }}>
+            {state.lan_ips?.[0] ? `${state.lan_ips[0]}:${state.port}` : `:${state.port}`}
+          </span>
+        </div>
+        <div className="titlebar-controls">
+          <button className="titlebar-btn" title="Minimize" onClick={() => appWindow.current?.minimize()}>
+            <Minus size={14} />
+          </button>
+          <button className="titlebar-btn" title="Maximize" onClick={() => appWindow.current?.toggleMaximize()}>
+            <Square size={11} />
+          </button>
+          <button className="titlebar-btn close" title="Close" onClick={() => appWindow.current?.close()}>
+            <X size={14} />
+          </button>
+        </div>
+      </header>
 
       <div className="app-shell">
         {/* Sidebar */}
@@ -652,12 +804,71 @@ export default function App() {
                   <div>
                     <h1 className="page-title">Connect Device</h1>
                     <p className="page-subtitle">
-                      End-to-end encrypted TLS 1.3 with a 256-bit anti-spoof token per device.
+                      1-tap pairing on the same Wi-Fi or mobile hotspot — TLS 1.3 + matching safety code.
                     </p>
                   </div>
-                  <button className="btn" onClick={refreshQr}>
-                    <RefreshCw size={15} /> New Code
-                  </button>
+                  <div className="row-wrap">
+                    <button className="btn" disabled={isScanning} onClick={handleScanNetwork}>
+                      <Wifi size={15} /> {isScanning ? 'Scanning…' : 'Scan Network'}
+                    </button>
+                    <button className="btn" onClick={refreshQr}>
+                      <RefreshCw size={15} /> New Code
+                    </button>
+                  </div>
+                </div>
+
+                {/* Windows Firewall helper (critical for Mobile Hotspot / Public Wi-Fi!) */}
+                <div className={`glass-card firewall-banner${firewall.allowed ? '' : ' warn'}`}>
+                  <div className="row-wrap" style={{ minWidth: 0 }}>
+                    {firewall.allowed ? (
+                      <ShieldCheck size={18} color="var(--success)" />
+                    ) : (
+                      <ShieldAlert size={18} color="var(--warning)" />
+                    )}
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13.5 }}>
+                        {firewall.allowed ? 'Hotspot & Wi-Fi Firewall Ready' : 'Allow QuickTransfer in Windows Firewall'}
+                      </div>
+                      <div className="card-desc">{firewall.detail}</div>
+                    </div>
+                  </div>
+                  {!firewall.allowed && (
+                    <button className="btn btn-primary" onClick={handleAllowFirewall}>
+                      Allow Firewall Access
+                    </button>
+                  )}
+                </div>
+
+                {/* Textbook Layer 1: Live Nearby Devices with 1-Tap Connect */}
+                <div className="glass-card connect-card">
+                  <div className="action-tile-row">
+                    <div>
+                      <h2 className="card-title">Nearby on Wi-Fi / Hotspot</h2>
+                      <p className="card-desc">Open QuickTransfer on your phone and tap Connect — no IPs or typing needed.</p>
+                    </div>
+                    <span className="pill pill-accent tabular">{discovered.length} found</span>
+                  </div>
+                  {discovered.length === 0 ? (
+                    <div className="empty-hint" style={{ padding: '6px 0' }}>
+                      Listening for phones &amp; PCs on the same Wi-Fi/hotspot… Click <strong>Scan Network</strong> above if multicast is blocked.
+                    </div>
+                  ) : (
+                    discovered.map(d => {
+                      const Icon = d.platform === 'android' ? Smartphone : Laptop;
+                      return (
+                        <div key={d.device_id} className="nearby-row">
+                          <div className="peer-avatar"><Icon size={17} /></div>
+                          <div className="peer-meta">
+                            <div className="peer-name">{d.display_name}</div>
+                            <div className="peer-sub mono">{d.platform} · {d.ip}:{d.port} ({d.source})</div>
+                          </div>
+                          <button className="btn btn-primary" onClick={() => handleRequestPair(d)}>
+                            Connect
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
 
                 <div className="connect-grid">
@@ -904,6 +1115,73 @@ export default function App() {
           </AnimatePresence>
         </main>
       </div>
+
+      {/* Global Incoming 1-Tap Pair Request Modal */}
+      <AnimatePresence>
+        {pendingPairs.length > 0 && (
+          <motion.div
+            className="modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+          >
+            <motion.div
+              className="modal-card"
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+            >
+              <Smartphone size={28} color="var(--accent)" />
+              <h2 className="card-title" style={{ fontSize: 20 }}>
+                Connect with {pendingPairs[0].display_name}?
+              </h2>
+              <p className="card-desc">
+                {pendingPairs[0].platform} · {pendingPairs[0].remote_ip || 'Same Wi-Fi'}. Verify this code matches on your phone:
+              </p>
+              <div className="pin-display">{pendingPairs[0].sas_code}</div>
+              <div className="row-wrap" style={{ justifyContent: 'center', width: '100%' }}>
+                <button className="btn" onClick={() => handleRespondPair(pendingPairs[0].request_id, false)}>
+                  Decline
+                </button>
+                <button className="btn btn-primary" onClick={() => handleRespondPair(pendingPairs[0].request_id, true)}>
+                  Accept &amp; Connect
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Outgoing 1-Tap Pair Waiting Modal */}
+      <AnimatePresence>
+        {outgoingPair && (
+          <motion.div
+            className="modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+          >
+            <motion.div
+              className="modal-card"
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+            >
+              <Wifi size={28} color="var(--accent)" />
+              <h2 className="card-title" style={{ fontSize: 20 }}>
+                Waiting for {outgoingPair.peerName}…
+              </h2>
+              <p className="card-desc">
+                Tap Accept on {outgoingPair.peerName} and confirm this matching code:
+              </p>
+              <div className="pin-display">{outgoingPair.sas_code}</div>
+              <button className="btn" onClick={() => setOutgoingPair(null)}>
+                Cancel
+              </button>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Drag & Drop Scrim Overlay */}
       <AnimatePresence>

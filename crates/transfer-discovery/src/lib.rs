@@ -74,7 +74,74 @@ fn now_unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Enumerates non-loopback local network interfaces, preferring IPv4 first.
+fn is_apipa(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 169 && b == 254
+}
+
+fn is_virtual_or_vpn_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "bluetooth",
+        "vpn",
+        "privado",
+        "wireguard",
+        "nordlynx",
+        "proton",
+        "mullvad",
+        "tailscale",
+        "zerotier",
+        "wsl",
+        "vethernet",
+        "hyper-v",
+        "docker",
+        "vmware",
+        "virtualbox",
+        "vbox",
+        "tap-",
+        "tun",
+        "local area connection*",
+        "teredo",
+        "isatap",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn interface_priority(name: &str, ip: IpAddr) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    match ip {
+        IpAddr::V4(v4) if is_apipa(v4) => 4,
+        IpAddr::V4(_) if is_virtual_or_vpn_name(name) => 3,
+        IpAddr::V4(v4) if v4.is_private() => {
+            if lower.contains("wi-fi")
+                || lower.contains("wifi")
+                || lower.starts_with("wlan")
+                || lower.starts_with("wlp")
+                || lower.contains("hotspot")
+                || lower.starts_with("ap")
+                || lower.starts_with("swlan")
+            {
+                0
+            } else if lower.contains("ethernet")
+                || lower.starts_with("eth")
+                || lower.starts_with("enp")
+                || lower.starts_with("eno")
+                || lower.starts_with("ens")
+                || lower == "en0"
+            {
+                1
+            } else {
+                2
+            }
+        }
+        IpAddr::V4(_) => 3,
+        IpAddr::V6(_) => 5,
+    }
+}
+
+/// Enumerates non-loopback local network interfaces, ranking physical Wi-Fi / Hotspot
+/// and Ethernet RFC1918 IPv4 interfaces ahead of virtual/VPN/APIPA adapters.
 pub fn list_local_interfaces() -> Vec<NetworkInterfaceInfo> {
     let Ok(ifaces) = local_ip_address::list_afinet_netifas() else {
         return Vec::new();
@@ -88,17 +155,50 @@ pub fn list_local_interfaces() -> Vec<NetworkInterfaceInfo> {
             ip,
         })
         .collect();
-    out.sort_by_key(|i| (!i.is_ipv4, i.name.clone()));
+    out.sort_by_key(|i| (interface_priority(&i.name, i.ip), i.name.clone()));
     out
 }
 
-/// Returns candidate LAN IPv4 addresses suitable for QR pairing payloads.
+/// Returns candidate LAN IPv4 addresses suitable for QR pairing payloads and mDNS.
+/// Excludes link-local APIPA (`169.254.x.x`) and puts Wi-Fi/Hotspot first; skips
+/// VPN/virtual adapters whenever at least one physical LAN IPv4 exists.
 pub fn list_lan_ipv4_strings() -> Vec<String> {
-    list_local_interfaces()
+    let ranked = list_local_interfaces();
+    let physical: Vec<String> = ranked
+        .iter()
+        .filter(|i| matches!(i.ip, IpAddr::V4(v4) if !is_apipa(v4)) && interface_priority(&i.name, i.ip) <= 2)
+        .map(|i| i.ip.to_string())
+        .collect();
+    if !physical.is_empty() {
+        return physical;
+    }
+    ranked
         .into_iter()
-        .filter(|i| i.is_ipv4)
+        .filter(|i| matches!(i.ip, IpAddr::V4(v4) if !is_apipa(v4)))
         .map(|i| i.ip.to_string())
         .collect()
+}
+
+/// Returns directed `/24` broadcast targets for active physical LAN IPv4s (essential
+/// for Android/iOS mobile hotspots that drop multicast `224.0.0.167`).
+fn lan_broadcast_targets(port: u16) -> Vec<SocketAddrV4> {
+    let mut targets = vec![SocketAddrV4::new(Ipv4Addr::BROADCAST, port)];
+    let mut seen = std::collections::HashSet::new();
+    for iface in list_local_interfaces() {
+        if interface_priority(&iface.name, iface.ip) > 2 {
+            continue;
+        }
+        if let IpAddr::V4(v4) = iface.ip {
+            if is_apipa(v4) || !v4.is_private() {
+                continue;
+            }
+            let [a, b, c, _] = v4.octets();
+            if seen.insert((a, b, c)) {
+                targets.push(SocketAddrV4::new(Ipv4Addr::new(a, b, c, 255), port));
+            }
+        }
+    }
+    targets
 }
 
 /// Parses a manual `ip:port` string (defaulting port if omitted).
@@ -131,8 +231,9 @@ pub async fn scan_local_subnets_for_port(port: u16, timeout: Duration) -> Vec<So
     use tokio::sync::Semaphore;
     let local_ips: Vec<Ipv4Addr> = list_local_interfaces()
         .into_iter()
+        .filter(|i| interface_priority(&i.name, i.ip) <= 2)
         .filter_map(|i| match i.ip {
-            IpAddr::V4(v4) if !v4.is_loopback() && v4.is_private() => Some(v4),
+            IpAddr::V4(v4) if !v4.is_loopback() && !is_apipa(v4) && v4.is_private() => Some(v4),
             _ => None,
         })
         .collect();
@@ -422,7 +523,7 @@ async fn run_udp_discovery(
     let socket = UdpSocket::from_std(std_sock)?;
     let target = SocketAddrV4::new(UDP_MULTICAST_GROUP, UDP_DISCOVERY_PORT);
 
-    let send_beacon = |announce: bool| {
+    let send_beacon_all = |announce: bool| {
         let beacon = UdpBeacon {
             magic: BEACON_MAGIC.into(),
             device_id: local.device_id.clone(),
@@ -436,18 +537,25 @@ async fn run_udp_discovery(
         serde_json::to_vec(&beacon).ok()
     };
 
-    if let Some(payload) = send_beacon(true) {
+    let broadcast_targets = lan_broadcast_targets(UDP_DISCOVERY_PORT);
+    if let Some(payload) = send_beacon_all(true) {
         let _ = socket.send_to(&payload, target).await;
+        for bcast in &broadcast_targets {
+            let _ = socket.send_to(&payload, bcast).await;
+        }
     }
 
     let mut buf = vec![0u8; 4096];
-    let mut interval = tokio::time::interval(Duration::from_secs(3));
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
     loop {
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = interval.tick() => {
-                if let Some(payload) = send_beacon(false) {
+                if let Some(payload) = send_beacon_all(false) {
                     let _ = socket.send_to(&payload, target).await;
+                    for bcast in &lan_broadcast_targets(UDP_DISCOVERY_PORT) {
+                        let _ = socket.send_to(&payload, bcast).await;
+                    }
                 }
             }
             res = socket.recv_from(&mut buf) => {
@@ -471,7 +579,7 @@ async fn run_udp_discovery(
                     map.insert(beacon.device_id, peer);
                 }
                 if beacon.announce {
-                    if let Some(reply) = send_beacon(false) {
+                    if let Some(reply) = send_beacon_all(false) {
                         let _ = socket.send_to(&reply, src).await;
                     }
                 }
@@ -502,5 +610,16 @@ mod tests {
     fn instance_name_sanitizes_spaces_and_unicode() {
         assert_eq!(sanitize_instance("My Pixel 9 Pro 📱"), "My-Pixel-9-Pro");
         assert_eq!(sanitize_instance("   "), "QuickTransfer");
+    }
+
+    #[test]
+    fn ranks_wifi_above_vpn_and_apipa() {
+        let bt = "169.254.139.182".parse().unwrap();
+        let vpn = "172.21.36.60".parse().unwrap();
+        let eth = "192.168.1.10".parse().unwrap();
+        let wifi = "10.222.239.60".parse().unwrap();
+        assert!(interface_priority("Wi-Fi", wifi) < interface_priority("Ethernet", eth));
+        assert!(interface_priority("Ethernet", eth) < interface_priority("PrivadoVPN", vpn));
+        assert!(interface_priority("PrivadoVPN", vpn) < interface_priority("Bluetooth Network Connection", bt));
     }
 }

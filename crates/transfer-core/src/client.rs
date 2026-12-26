@@ -21,7 +21,8 @@ use transfer_protocol::{
     adaptive_chunk_size, chunk_count, chunk_range, compute_resume_key, sanitize_relative_path,
     BundleTransferResponse, ChatMessageAck, ChatMessageKind, ChatMessageRequest, ChunkAck,
     ChunkBitmap, ClipboardPayload, CommitRequest, CommitResponse, ConflictPolicy, DeviceInfo,
-    FileInitStatus, PairRequest, PairResponse, TransferFileRequest, TransferInitRequest,
+    FileInitStatus, PairInitRequest, PairInitResponse, PairRequest, PairRequestStatus,
+    PairResponse, PairStatusResponse, QrPairingPayload, TransferFileRequest, TransferInitRequest,
     TransferInitResponse,
 };
 use transfer_storage::{
@@ -164,6 +165,165 @@ pub async fn pair_with_peer(
         store.upsert_peer(&peer)?;
     }
     Ok(peer)
+}
+
+/// Pairs using a `QrPairingPayload` (QR code or `quicktransfer://pair?data=...` URI),
+/// trying every candidate IP in priority order with clear diagnostics on timeout.
+pub async fn pair_with_payload(
+    identity: &LocalIdentity,
+    storage: &Arc<Mutex<Storage>>,
+    payload: &QrPairingPayload,
+) -> Result<TrustedPeer, EngineError> {
+    if payload.ip_list.is_empty() {
+        return Err(EngineError::Pairing(
+            "Connect link contains no LAN IP addresses.".into(),
+        ));
+    }
+    let mut errors = Vec::new();
+    for ip_str in &payload.ip_list {
+        let Ok(ip) = ip_str.parse() else { continue };
+        let addr = SocketAddr::new(ip, payload.port);
+        match pair_with_peer(
+            identity,
+            storage,
+            addr,
+            &payload.one_time_pin,
+            Some(&payload.cert_sha256),
+        )
+        .await
+        {
+            Ok(peer) => return Ok(peer),
+            Err(e) => errors.push(format!("{addr}: {e}")),
+        }
+    }
+    let detail = if errors.is_empty() {
+        "No valid IP addresses found in link.".to_owned()
+    } else {
+        errors.join(" | ")
+    };
+    Err(EngineError::Network(format!(
+        "Could not reach {} on port {}. Make sure both devices are on the same Wi-Fi/hotspot and Windows Firewall allows TCP {}. Details: {detail}",
+        payload.name, payload.port, payload.port
+    )))
+}
+
+/// Sends a textbook 1-tap pairing request (`POST /v1/pair/request`) and returns
+/// `(PairInitResponse, pinned_cert_sha256)` so the caller can show the matching SAS code.
+pub async fn request_pair_with_peer(
+    identity: &LocalIdentity,
+    addr: SocketAddr,
+    expected_fingerprint: Option<&str>,
+) -> Result<(PairInitResponse, String), EngineError> {
+    let (_info, actual_fp) = fetch_peer_info(addr).await?;
+    if let Some(exp) = expected_fingerprint {
+        if !exp.eq_ignore_ascii_case(&actual_fp) {
+            return Err(EngineError::FingerprintMismatch {
+                expected: exp.to_owned(),
+                actual: actual_fp,
+            });
+        }
+    }
+    let (client, _) = build_pinned_http_client(Some(actual_fp.clone()))?;
+    let req = PairInitRequest {
+        device_id: identity.device_id.clone(),
+        display_name: identity.display_name.clone(),
+        platform: identity.platform,
+        cert_sha256: identity.cert_sha256.clone(),
+        listen_port: identity.listen_port,
+    };
+    let resp = client
+        .post(format!("{}/v1/pair/request", base_url(addr)))
+        .header(HEADER_DEVICE_ID, &identity.device_id)
+        .header(HEADER_PROTOCOL_VERSION, PROTOCOL_VERSION.to_string())
+        .json(&req)
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+        .map_err(|e| EngineError::Network(e.to_string()))?;
+
+    if !resp.status().is_success() {
+        return Err(EngineError::Pairing(resp.text().await.unwrap_or_default()));
+    }
+    let init: PairInitResponse = resp
+        .json()
+        .await
+        .map_err(|e| EngineError::Pairing(e.to_string()))?;
+    Ok((init, actual_fp))
+}
+
+/// Polls an outgoing 1-tap pairing request; on `Accepted`, stores the pinned `TrustedPeer`.
+pub async fn poll_pair_request(
+    storage: &Arc<Mutex<Storage>>,
+    addr: SocketAddr,
+    pinned_fingerprint: &str,
+    request_id: &str,
+) -> Result<(PairRequestStatus, Option<TrustedPeer>), EngineError> {
+    let (client, _) = build_pinned_http_client(Some(pinned_fingerprint.to_owned()))?;
+    let resp = client
+        .get(format!("{}/v1/pair/request/{request_id}", base_url(addr)))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| EngineError::Network(e.to_string()))?;
+
+    if !resp.status().is_success() {
+        return Err(EngineError::Pairing(resp.text().await.unwrap_or_default()));
+    }
+    let status_resp: PairStatusResponse = resp
+        .json()
+        .await
+        .map_err(|e| EngineError::Pairing(e.to_string()))?;
+
+    if status_resp.status == PairRequestStatus::Accepted {
+        if let Some(pair_resp) = status_resp.pair_response {
+            let peer = TrustedPeer {
+                device_id: pair_resp.device_id,
+                display_name: pair_resp.display_name,
+                platform: pair_resp.platform,
+                cert_sha256: pair_resp.cert_sha256,
+                auth_token: pair_resp.auth_token,
+                auto_accept: pair_resp.auto_accept_enabled,
+                save_dir: None,
+                last_ip: Some(addr.ip().to_string()),
+                last_port: Some(pair_resp.listen_port),
+                last_seen_at: now_unix_secs(),
+            };
+            if let Ok(store) = storage.lock() {
+                store.upsert_peer(&peer)?;
+            }
+            return Ok((PairRequestStatus::Accepted, Some(peer)));
+        }
+    }
+    Ok((status_resp.status, None))
+}
+
+/// Sweeps active Wi-Fi/Ethernet `/24` subnets for TCP `port`, probes `/v1/info`, and
+/// returns verified `DiscoveredPeer` entries (bypasses multicast/broadcast blocks on hotspots).
+pub async fn scan_lan_peers(
+    port: u16,
+    local_device_id: &str,
+) -> Vec<transfer_discovery::DiscoveredPeer> {
+    let addrs = transfer_discovery::scan_local_subnets_for_port(port, Duration::from_millis(260)).await;
+    let mut found = Vec::new();
+    for addr in addrs {
+        if let Ok((info, fp)) = fetch_peer_info(addr).await {
+            if info.device_id == local_device_id {
+                continue;
+            }
+            found.push(transfer_discovery::DiscoveredPeer {
+                device_id: info.device_id,
+                display_name: info.display_name,
+                platform: info.platform,
+                cert_sha256: fp,
+                ip: addr.ip(),
+                port: info.port,
+                protocol_version: info.protocol_version,
+                source: "scan".into(),
+                last_seen_at: now_unix_secs(),
+            });
+        }
+    }
+    found
 }
 
 /// Sends an encrypted chat message (or URL) to a paired peer.

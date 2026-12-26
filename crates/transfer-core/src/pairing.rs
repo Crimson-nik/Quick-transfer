@@ -1,11 +1,19 @@
-//! One-time 6-digit PIN pairing manager with TTL expiry and brute-force lockout.
+//! One-time 6-digit PIN pairing manager + 1-tap SAS pair-request queue.
 
 use rand::Rng;
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use transfer_discovery::list_lan_ipv4_strings;
 use transfer_protocol::constants::{PAIRING_MAX_ATTEMPTS, PAIRING_PIN_TTL_SECS};
-use transfer_protocol::{QrPairingPayload, PROTOCOL_VERSION};
+use transfer_protocol::{
+    compute_sas_code, PairInitRequest, PairRequestStatus, PairResponse, PairStatusResponse,
+    PendingPairRequestView, QrPairingPayload, PROTOCOL_VERSION,
+};
 use transfer_storage::{now_unix_secs, LocalIdentity};
+use uuid::Uuid;
+
+const MAX_PENDING_PAIR_REQUESTS: usize = 16;
 
 #[derive(Debug, Clone)]
 struct ActivePin {
@@ -15,10 +23,19 @@ struct ActivePin {
     used: bool,
 }
 
-/// Thread-safe one-time PIN manager protecting `POST /v1/pair`.
+#[derive(Debug, Clone)]
+pub struct StoredPairRequest {
+    pub view: PendingPairRequestView,
+    pub status: PairRequestStatus,
+    pub expires_at: u64,
+    pub response: Option<PairResponse>,
+}
+
+/// Thread-safe one-time PIN & 1-tap SAS request manager protecting `/v1/pair*`.
 #[derive(Debug, Clone)]
 pub struct PairingManager {
     inner: Arc<Mutex<Option<ActivePin>>>,
+    requests: Arc<Mutex<HashMap<String, StoredPairRequest>>>,
 }
 
 impl Default for PairingManager {
@@ -32,6 +49,7 @@ impl PairingManager {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Mutex::new(None)),
+            requests: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -105,6 +123,139 @@ impl PairingManager {
             one_time_pin: pin,
             expires_at,
         }
+    }
+
+    fn prune_expired(map: &mut HashMap<String, StoredPairRequest>, now: u64) {
+        map.retain(|_, r| now <= r.expires_at);
+    }
+
+    /// Registers an incoming 1-tap pairing request and computes the shared 6-digit SAS code.
+    pub fn submit_request(
+        &self,
+        local_cert_sha256: &str,
+        req: PairInitRequest,
+        remote_ip: Option<IpAddr>,
+    ) -> Result<PendingPairRequestView, &'static str> {
+        let mut map = self
+            .requests
+            .lock()
+            .map_err(|_| "Pairing state unavailable.")?;
+        let now = now_unix_secs();
+        Self::prune_expired(&mut map, now);
+
+        // Replace any stale pending request from the same device.
+        map.retain(|_, existing| {
+            !(existing.view.device_id == req.device_id
+                && existing.status == PairRequestStatus::Pending)
+        });
+        if map.len() >= MAX_PENDING_PAIR_REQUESTS {
+            return Err("Too many pending pairing requests. Try again in a moment.");
+        }
+
+        let request_id = Uuid::new_v4().to_string();
+        let sas_code = compute_sas_code(local_cert_sha256, &req.cert_sha256);
+        let view = PendingPairRequestView {
+            request_id: request_id.clone(),
+            device_id: req.device_id,
+            display_name: req.display_name,
+            platform: req.platform,
+            cert_sha256: req.cert_sha256,
+            sas_code,
+            remote_ip: remote_ip.map(|ip| ip.to_string()),
+            listen_port: req.listen_port,
+            created_at: now,
+        };
+        map.insert(
+            request_id,
+            StoredPairRequest {
+                view: view.clone(),
+                status: PairRequestStatus::Pending,
+                expires_at: now + PAIRING_PIN_TTL_SECS,
+                response: None,
+            },
+        );
+        Ok(view)
+    }
+
+    /// Lists all active pending 1-tap pairing requests waiting for user approval.
+    pub fn list_pending(&self) -> Vec<PendingPairRequestView> {
+        let Ok(mut map) = self.requests.lock() else {
+            return Vec::new();
+        };
+        Self::prune_expired(&mut map, now_unix_secs());
+        let mut list: Vec<_> = map
+            .values()
+            .filter(|r| r.status == PairRequestStatus::Pending)
+            .map(|r| r.view.clone())
+            .collect();
+        list.sort_by_key(|v| std::cmp::Reverse(v.created_at));
+        list
+    }
+
+    /// Marks a pending request as accepted and attaches the `PairResponse` containing `auth_token`.
+    pub fn approve_request(
+        &self,
+        request_id: &str,
+        response: PairResponse,
+    ) -> Option<PendingPairRequestView> {
+        let mut map = self.requests.lock().ok()?;
+        Self::prune_expired(&mut map, now_unix_secs());
+        let entry = map.get_mut(request_id)?;
+        if entry.status != PairRequestStatus::Pending {
+            return None;
+        }
+        entry.status = PairRequestStatus::Accepted;
+        entry.response = Some(response);
+        Some(entry.view.clone())
+    }
+
+    /// Marks a pending request as declined.
+    pub fn decline_request(&self, request_id: &str) -> bool {
+        let Ok(mut map) = self.requests.lock() else {
+            return false;
+        };
+        let Some(entry) = map.get_mut(request_id) else {
+            return false;
+        };
+        if entry.status != PairRequestStatus::Pending {
+            return false;
+        }
+        entry.status = PairRequestStatus::Declined;
+        true
+    }
+
+    /// Polls the status of a previously submitted pairing request.
+    pub fn poll_status(&self, request_id: &str) -> PairStatusResponse {
+        let Ok(mut map) = self.requests.lock() else {
+            return PairStatusResponse {
+                request_id: request_id.to_owned(),
+                status: PairRequestStatus::Expired,
+                pair_response: None,
+            };
+        };
+        Self::prune_expired(&mut map, now_unix_secs());
+        let Some(entry) = map.get(request_id) else {
+            return PairStatusResponse {
+                request_id: request_id.to_owned(),
+                status: PairRequestStatus::Expired,
+                pair_response: None,
+            };
+        };
+        let resp = PairStatusResponse {
+            request_id: request_id.to_owned(),
+            status: entry.status,
+            pair_response: entry.response.clone(),
+        };
+        if matches!(
+            entry.status,
+            PairRequestStatus::Accepted | PairRequestStatus::Declined
+        ) {
+            // Single-use delivery of the auth token on Accepted.
+            if entry.status == PairRequestStatus::Accepted {
+                map.remove(request_id);
+            }
+        }
+        resp
     }
 }
 
