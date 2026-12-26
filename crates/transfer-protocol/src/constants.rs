@@ -24,6 +24,15 @@ pub const TRANSFER_TMP_DIR: &str = ".transfer_tmp";
 /// Age threshold (7 days) after which orphaned `.part` files are cleaned up.
 pub const STALE_PART_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 
+/// Threshold (256 KiB) below which folder files are packed into a single bundle stream.
+pub const SMALL_FILE_BUNDLE_THRESHOLD_BYTES: u64 = 256 * 1024;
+
+/// Maximum single bundle payload size (64 MiB) before splitting into another bundle request.
+pub const MAX_BUNDLE_PAYLOAD_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Magic header identifying QuickTransfer uncompressed v1 small-file bundle frames.
+pub const BUNDLE_STREAM_MAGIC: &[u8; 8] = b"QTBUNDL1";
+
 /// Minimum safety margin (64 MiB) kept free during pre-flight disk-space checks.
 pub const DISK_SPACE_SAFETY_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
 

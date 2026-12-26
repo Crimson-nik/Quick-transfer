@@ -9,6 +9,8 @@ android/local.properties
 # Local runtime & temporary transfer data
 *.part
 .transfer_tmp/
+test_*_vault/
+exported_*.bin
 *.db
 *.db-wal
 *.db-shm

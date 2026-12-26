@@ -1,6 +1,7 @@
 //! Pinned TLS 1.3 client implementing pairing, chat messaging, clipboard push,
 //! and adaptive chunked streaming with crash-safe resume & bandwidth capping.
 
+use crate::bundle::{collect_directory_files, encode_bundle};
 use crate::error::EngineError;
 use crate::identity::build_pinned_http_client;
 use crate::vault::{compute_file_blake3, compute_header_blake3, guess_mime_type};
@@ -13,13 +14,15 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::sync::CancellationToken;
 use transfer_protocol::constants::{
     HEADER_CHUNK_BLAKE3, HEADER_CHUNK_INDEX, HEADER_CHUNK_OFFSET, HEADER_DEVICE_ID,
-    HEADER_FILE_ID, HEADER_PROTOCOL_VERSION, PROTOCOL_VERSION,
+    HEADER_FILE_ID, HEADER_PROTOCOL_VERSION, MAX_BUNDLE_PAYLOAD_BYTES, PROTOCOL_VERSION,
+    SMALL_FILE_BUNDLE_THRESHOLD_BYTES,
 };
 use transfer_protocol::{
     adaptive_chunk_size, chunk_count, chunk_range, compute_resume_key, sanitize_relative_path,
-    ChatMessageAck, ChatMessageKind, ChatMessageRequest, ChunkAck, ChunkBitmap, ClipboardPayload,
-    CommitRequest, CommitResponse, ConflictPolicy, DeviceInfo, FileInitStatus, PairRequest,
-    PairResponse, TransferFileRequest, TransferInitRequest, TransferInitResponse,
+    BundleTransferResponse, ChatMessageAck, ChatMessageKind, ChatMessageRequest, ChunkAck,
+    ChunkBitmap, ClipboardPayload, CommitRequest, CommitResponse, ConflictPolicy, DeviceInfo,
+    FileInitStatus, PairRequest, PairResponse, TransferFileRequest, TransferInitRequest,
+    TransferInitResponse,
 };
 use transfer_storage::{
     now_unix_secs, ChatMessage, JobStatus, LocalIdentity, MessageDeliveryStatus, Storage,
@@ -624,4 +627,126 @@ where
         skipped_duplicate: false,
         file_blake3: Some(committed.file_blake3),
     })
+}
+
+/// Summary returned when sending an entire folder (small-file bundling + resumable large files).
+#[derive(Debug, Clone, Default)]
+pub struct SendDirectorySummary {
+    pub total_files: usize,
+    pub bundled_received: usize,
+    pub bundled_skipped: usize,
+    pub large_files_sent: usize,
+    pub large_files_skipped: usize,
+    pub failed_files: usize,
+}
+
+/// Sends a batch of small files in a single `QTBUNDL1` TLS 1.3 stream (`POST /v1/transfer/bundle`).
+pub async fn send_small_file_bundle(
+    identity: &LocalIdentity,
+    peer: &TrustedPeer,
+    addr: SocketAddr,
+    entries: &[(std::path::PathBuf, String)],
+) -> Result<BundleTransferResponse, EngineError> {
+    let owned = entries.to_vec();
+    let payload = tokio::task::spawn_blocking(move || encode_bundle(&owned))
+        .await
+        .map_err(|e| EngineError::Io(std::io::Error::other(e)))??;
+
+    let (client, _) = build_pinned_http_client(Some(peer.cert_sha256.clone()))?;
+    let resp = client
+        .post(format!("{}/v1/transfer/bundle", base_url(addr)))
+        .header(HEADER_DEVICE_ID, &identity.device_id)
+        .header(HEADER_PROTOCOL_VERSION, PROTOCOL_VERSION.to_string())
+        .header("content-type", "application/octet-stream")
+        .body(payload)
+        .send()
+        .await
+        .map_err(|e| EngineError::Network(format!("Bundle transfer failed: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(EngineError::Remote(resp.text().await.unwrap_or_default()));
+    }
+    resp.json::<BundleTransferResponse>()
+        .await
+        .map_err(|e| EngineError::Network(e.to_string()))
+}
+
+/// Sends a whole directory cleanly:
+/// - Files `< 256 KiB` are batched into high-speed `QTBUNDL1` bundle streams (up to 64 MiB each).
+/// - Files `>= 256 KiB` use the crash-safe adaptive chunked resumable engine.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_directory<F>(
+    identity: &LocalIdentity,
+    storage: &Arc<Mutex<Storage>>,
+    peer: &TrustedPeer,
+    addr: SocketAddr,
+    dir_path: &Path,
+    options: SendOptions,
+    cancel: CancellationToken,
+    mut on_progress: F,
+) -> Result<SendDirectorySummary, EngineError>
+where
+    F: FnMut(TransferProgress) + Send,
+{
+    let all_files = collect_directory_files(dir_path)?;
+    let mut summary = SendDirectorySummary {
+        total_files: all_files.len(),
+        ..Default::default()
+    };
+
+    let mut small_batch: Vec<(std::path::PathBuf, String)> = Vec::new();
+    let mut small_batch_bytes: u64 = 0;
+    let mut large_files: Vec<(std::path::PathBuf, String)> = Vec::new();
+
+    for (path, rel) in all_files {
+        let len = tokio::fs::metadata(&path).await?.len();
+        if len < SMALL_FILE_BUNDLE_THRESHOLD_BYTES {
+            if !small_batch.is_empty() && small_batch_bytes + len > MAX_BUNDLE_PAYLOAD_BYTES {
+                match send_small_file_bundle(identity, peer, addr, &small_batch).await {
+                    Ok(res) => {
+                        summary.bundled_received += res.received_count;
+                        summary.bundled_skipped += res.skipped_count;
+                        summary.failed_files += res.rejected_count;
+                    }
+                    Err(_) => summary.failed_files += small_batch.len(),
+                }
+                small_batch.clear();
+                small_batch_bytes = 0;
+            }
+            small_batch_bytes += len;
+            small_batch.push((path, rel));
+        } else {
+            large_files.push((path, rel));
+        }
+    }
+
+    if !small_batch.is_empty() {
+        let res = send_small_file_bundle(identity, peer, addr, &small_batch).await?;
+        summary.bundled_received += res.received_count;
+        summary.bundled_skipped += res.skipped_count;
+        summary.failed_files += res.rejected_count;
+    }
+
+    for (path, rel) in large_files {
+        match send_file(
+            identity,
+            storage,
+            peer,
+            addr,
+            &path,
+            Some(&rel),
+            options.clone(),
+            cancel.clone(),
+            &mut on_progress,
+        )
+        .await
+        {
+            Ok(res) if res.skipped_duplicate => summary.large_files_skipped += 1,
+            Ok(_) => summary.large_files_sent += 1,
+            Err(EngineError::Cancelled) => return Err(EngineError::Cancelled),
+            Err(_) => summary.failed_files += 1,
+        }
+    }
+
+    Ok(summary)
 }

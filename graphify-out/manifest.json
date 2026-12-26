@@ -18,22 +18,22 @@
     "semantic_hash": "d07678b12877dc4449799802537b01c2"
   },
   "crates/transfer-protocol/src/constants.rs": {
-    "mtime": 1798248139.8892667,
-    "seen": 1798248524.2031734,
-    "ast_hash": "52f62436d248337bfda1f484aede4db7",
-    "semantic_hash": "52f62436d248337bfda1f484aede4db7"
+    "mtime": 1798249801.9144113,
+    "seen": 1798250066.9693458,
+    "ast_hash": "76d345b8c14b6db01b3bd87cf2872a1a",
+    "semantic_hash": "76d345b8c14b6db01b3bd87cf2872a1a"
   },
   "crates/transfer-protocol/src/dto.rs": {
-    "mtime": 1798248904.9076498,
-    "seen": 1798249615.2197409,
-    "ast_hash": "85aa8ac06fb01e2be6aca502f45e45d8",
-    "semantic_hash": "85aa8ac06fb01e2be6aca502f45e45d8"
+    "mtime": 1798249802.553726,
+    "seen": 1798250066.969349,
+    "ast_hash": "100425e0ae5a69c8e456a2f6882798c7",
+    "semantic_hash": "100425e0ae5a69c8e456a2f6882798c7"
   },
   "crates/transfer-protocol/src/lib.rs": {
-    "mtime": 1798248904.3468592,
-    "seen": 1798249615.2197437,
-    "ast_hash": "50ac50397b7d449e1838f874e2baa2af",
-    "semantic_hash": "50ac50397b7d449e1838f874e2baa2af"
+    "mtime": 1798249802.2214081,
+    "seen": 1798250066.9693522,
+    "ast_hash": "4dae01259672fe87a54bb013b83d353b",
+    "semantic_hash": "4dae01259672fe87a54bb013b83d353b"
   },
   "crates/transfer-protocol/src/sanitize.rs": {
     "mtime": 1798248403.0284011,
@@ -72,10 +72,10 @@
     "semantic_hash": "520b0a122246c9dcedcca59397013173"
   },
   "PROJECT_STATE.md": {
-    "mtime": 1798249585.1132102,
-    "seen": 1798249615.2197692,
-    "ast_hash": "813abeb87a425a9d941578fa11b4101f",
-    "semantic_hash": "813abeb87a425a9d941578fa11b4101f"
+    "mtime": 1798250016.115819,
+    "seen": 1798250066.9693816,
+    "ast_hash": "184bc8f99b874b95a3b1fa9984663de2",
+    "semantic_hash": "184bc8f99b874b95a3b1fa9984663de2"
   },
   "LAN File Transfer & Android File Manager \u2014 Master Blueprint.pdf": {
     "mtime": 1797925481.3608384,
@@ -90,10 +90,10 @@
     "semantic_hash": "41bb5d40d95e5a0186599201a52596d8"
   },
   "crates/transfer-cli/src/main.rs": {
-    "mtime": 1798249124.3253844,
-    "seen": 1798249615.2196834,
-    "ast_hash": "5ddaaadb8b54ebb46cbdbd8e317a062c",
-    "semantic_hash": "5ddaaadb8b54ebb46cbdbd8e317a062c"
+    "mtime": 1798249873.2334528,
+    "seen": 1798250066.9692488,
+    "ast_hash": "1d552b18b17260316d0604f163b5e662",
+    "semantic_hash": "1d552b18b17260316d0604f163b5e662"
   },
   "crates/transfer-core/Cargo.toml": {
     "mtime": 1798248997.5794232,
@@ -102,10 +102,10 @@
     "semantic_hash": "50155bcc1ddefac6c1282af855d0835b"
   },
   "crates/transfer-core/src/client.rs": {
-    "mtime": 1798249370.4511971,
-    "seen": 1798249615.2196903,
-    "ast_hash": "fb19c6b4e95b56636f2139ebe8dd342f",
-    "semantic_hash": "fb19c6b4e95b56636f2139ebe8dd342f"
+    "mtime": 1798249992.7405696,
+    "seen": 1798250066.969265,
+    "ast_hash": "334b21eb032243a91ed789d020d577c3",
+    "semantic_hash": "334b21eb032243a91ed789d020d577c3"
   },
   "crates/transfer-core/src/doctor.rs": {
     "mtime": 1798248998.6110075,
@@ -126,10 +126,10 @@
     "semantic_hash": "1798ced6c264643d8e0bdebcfd106919"
   },
   "crates/transfer-core/src/lib.rs": {
-    "mtime": 1798249082.8926353,
-    "seen": 1798249615.2197013,
-    "ast_hash": "6a03d77becd427fbba01a791a1719655",
-    "semantic_hash": "6a03d77becd427fbba01a791a1719655"
+    "mtime": 1798249848.0729077,
+    "seen": 1798250066.969292,
+    "ast_hash": "e7a64e2ea0eaf34295d78a64c936c467",
+    "semantic_hash": "e7a64e2ea0eaf34295d78a64c936c467"
   },
   "crates/transfer-core/src/pairing.rs": {
     "mtime": 1798248998.3704605,
@@ -138,22 +138,22 @@
     "semantic_hash": "d6662dec7d7e6ac6f98cc031d383bab8"
   },
   "crates/transfer-core/src/server.rs": {
-    "mtime": 1798249051.206625,
-    "seen": 1798249615.2197077,
-    "ast_hash": "56245b9ee579eeaf6d73950d2e924749",
-    "semantic_hash": "56245b9ee579eeaf6d73950d2e924749"
+    "mtime": 1798249847.5319877,
+    "seen": 1798250066.969323,
+    "ast_hash": "f3dd0768c1f6322522d2aa619beb8b0b",
+    "semantic_hash": "f3dd0768c1f6322522d2aa619beb8b0b"
   },
   "crates/transfer-core/src/vault.rs": {
-    "mtime": 1798249320.2473404,
-    "seen": 1798249615.2197104,
-    "ast_hash": "a667ad75ab103c975e968b9da6568d66",
-    "semantic_hash": "a667ad75ab103c975e968b9da6568d66"
+    "mtime": 1798249822.9084508,
+    "seen": 1798250066.9693265,
+    "ast_hash": "4e38d84c004c8266a01c8401c3165aef",
+    "semantic_hash": "4e38d84c004c8266a01c8401c3165aef"
   },
   "crates/transfer-core/tests/e2e_engine.rs": {
-    "mtime": 1798249509.0509255,
-    "seen": 1798249615.2197132,
-    "ast_hash": "88879fe5828a995810b8daf1d25de939",
-    "semantic_hash": "88879fe5828a995810b8daf1d25de939"
+    "mtime": 1798249895.5095062,
+    "seen": 1798250066.9693298,
+    "ast_hash": "2cf8e81bace31fe726b1aa05b299849a",
+    "semantic_hash": "2cf8e81bace31fe726b1aa05b299849a"
   },
   "crates/transfer-discovery/Cargo.toml": {
     "mtime": 1798249268.8876338,
@@ -162,15 +162,39 @@
     "semantic_hash": "0c36b7ad81a5f2f184c04b650731fa09"
   },
   "crates/transfer-discovery/src/lib.rs": {
-    "mtime": 1798249442.0864472,
-    "seen": 1798249615.2197185,
-    "ast_hash": "9f638ce4c37c8ea60f94e542feb477c8",
-    "semantic_hash": "9f638ce4c37c8ea60f94e542feb477c8"
+    "mtime": 1798249802.886219,
+    "seen": 1798250066.9693365,
+    "ast_hash": "93d7abd8314d80ea82e4e4a27191456f",
+    "semantic_hash": "93d7abd8314d80ea82e4e4a27191456f"
   },
   "crates/transfer-storage/src/schema_v2.sql": {
     "mtime": 1798248920.0382197,
     "seen": 1798249615.2197664,
     "ast_hash": "6293ac0eace0105f2d4a7261493b2ee2",
     "semantic_hash": "6293ac0eace0105f2d4a7261493b2ee2"
+  },
+  ".github/workflows/ci.yml": {
+    "mtime": 1798249914.786145,
+    "seen": 1798250066.9692183,
+    "ast_hash": "05b6653eba192aaae3671cecba6a4c33",
+    "semantic_hash": "05b6653eba192aaae3671cecba6a4c33"
+  },
+  "crates/transfer-core/src/bundle.rs": {
+    "mtime": 1798249822.6225202,
+    "seen": 1798250066.969259,
+    "ast_hash": "a98802c278871bf15dd269b8ad3f9821",
+    "semantic_hash": "a98802c278871bf15dd269b8ad3f9821"
+  },
+  "CONTRIBUTING.md": {
+    "mtime": 1798249914.5370963,
+    "seen": 1798250066.969378,
+    "ast_hash": "1d92ea850680d087ea37118505331598",
+    "semantic_hash": "1d92ea850680d087ea37118505331598"
+  },
+  "README.md": {
+    "mtime": 1798249913.9837825,
+    "seen": 1798250066.9693842,
+    "ast_hash": "7bf998881ce4d513e113872953e2e3aa",
+    "semantic_hash": "7bf998881ce4d513e113872953e2e3aa"
   }
 }

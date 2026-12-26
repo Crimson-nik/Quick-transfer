@@ -2,6 +2,7 @@
 //! resume, dedicated Vault storage, device-to-device chat, pairing, discovery,
 //! and network diagnostics.
 
+pub mod bundle;
 pub mod client;
 pub mod doctor;
 pub mod error;
@@ -10,9 +11,11 @@ pub mod pairing;
 pub mod server;
 pub mod vault;
 
+pub use bundle::{collect_directory_files, decode_bundle, encode_bundle, DecodedBundleFile};
 pub use client::{
     fetch_peer_info, flush_queued_messages, pair_with_peer, send_chat_message, send_clipboard,
-    send_file, SendFileResult, SendOptions, TransferProgress,
+    send_directory, send_file, send_small_file_bundle, SendDirectorySummary, SendFileResult,
+    SendOptions, TransferProgress,
 };
 pub use doctor::{run_doctor, CheckStatus, DoctorCheck, DoctorReport};
 pub use error::EngineError;

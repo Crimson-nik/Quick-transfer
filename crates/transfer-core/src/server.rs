@@ -1,12 +1,13 @@
 //! HTTPS (TLS 1.3) Axum server implementing pairing, resumable chunk transfers,
 //! Vault commits, device-to-device chat messages, and clipboard push.
 
+use crate::bundle::decode_bundle;
 use crate::error::EngineError;
 use crate::identity::build_server_tls_config;
 use crate::pairing::PairingManager;
 use crate::vault::{compute_file_blake3, guess_mime_type, write_chunk_at_offset, Vault};
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -25,10 +26,11 @@ use transfer_protocol::constants::{
     PROTOCOL_VERSION,
 };
 use transfer_protocol::{
-    adaptive_chunk_size, chunk_range, compute_resume_key, sanitize_relative_path, CancelRequest,
-    Capability, ChatMessageAck, ChatMessageKind, ChatMessageRequest, ChunkAck, ClipboardPayload,
-    CommitRequest, CommitResponse, DeviceInfo, ErrorResponse, FileInitDecision, FileInitStatus,
-    HealthResponse, PairRequest, PairResponse, TransferInitRequest, TransferInitResponse,
+    adaptive_chunk_size, chunk_range, compute_resume_key, sanitize_relative_path, BundleFileEntry,
+    BundleTransferResponse, CancelRequest, Capability, ChatMessageAck, ChatMessageKind,
+    ChatMessageRequest, ChunkAck, ClipboardPayload, CommitRequest, CommitResponse, ConflictPolicy,
+    DeviceInfo, ErrorResponse, FileInitDecision, FileInitStatus, HealthResponse, PairRequest,
+    PairResponse, TransferInitRequest, TransferInitResponse,
 };
 use transfer_storage::{
     now_unix_secs, ChatMessage, JobStatus, LocalIdentity, MessageDeliveryStatus, Storage,
@@ -104,7 +106,14 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/v1/info", get(handle_info))
         .route("/v1/pair", post(handle_pair))
         .route("/v1/transfer/init", post(handle_transfer_init))
-        .route("/v1/transfer/:job_id/chunk", put(handle_upload_chunk))
+        .route(
+            "/v1/transfer/bundle",
+            post(handle_transfer_bundle).layer(DefaultBodyLimit::max(68 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/transfer/:job_id/chunk",
+            put(handle_upload_chunk).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
         .route("/v1/transfer/:job_id/commit", post(handle_commit))
         .route("/v1/transfer/:job_id/cancel", post(handle_cancel))
         .route("/v1/chat/message", post(handle_chat_message))
@@ -173,6 +182,7 @@ async fn handle_info(State(state): State<ServerState>) -> Json<DeviceInfo> {
         capabilities: vec![
             Capability::ChunkResume,
             Capability::DeltaSkip,
+            Capability::BundleStream,
             Capability::Clipboard,
             Capability::ChatMessages,
             Capability::VaultStorage,
@@ -487,6 +497,223 @@ async fn handle_transfer_init(
             accepted: true,
             decisions,
             free_space_bytes,
+        }),
+    )
+        .into_response()
+}
+
+async fn handle_transfer_bundle(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(sender_id) = header_str(&headers, HEADER_DEVICE_ID) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "MISSING_DEVICE_ID",
+            "Missing X-Device-Id header.",
+            None,
+        );
+    };
+
+    let peer = {
+        let Ok(storage) = state.storage.lock() else {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "STORAGE_LOCK",
+                "Local database is temporarily busy.",
+                None,
+            );
+        };
+        storage.get_peer(&sender_id).ok().flatten()
+    };
+
+    let Some(peer) = peer else {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "UNTRUSTED_PEER",
+            "Pair this device before sending file bundles.",
+            None,
+        );
+    };
+
+    let decoded = match tokio::task::spawn_blocking(move || decode_bundle(&body)).await {
+        Ok(Ok(files)) => files,
+        Ok(Err(e)) => {
+            return api_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_BUNDLE",
+                e.to_string(),
+                Some("Retry sending the folder; corrupted bundle data was rejected safely."),
+            );
+        }
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "BUNDLE_DECODE_PANIC",
+                "Failed to decode incoming bundle.",
+                None,
+            );
+        }
+    };
+
+    let total_needed: u64 = decoded.iter().map(|f| f.data.len() as u64).sum();
+    if let Err(e) = state.vault.ensure_free_space(total_needed) {
+        return api_error(StatusCode::INSUFFICIENT_STORAGE, "DISK_FULL", e.to_string(), None);
+    }
+
+    let batch_id = Uuid::new_v4().to_string();
+    let mut entries = Vec::with_capacity(decoded.len());
+    let mut received_count = 0usize;
+    let mut skipped_count = 0usize;
+    let mut rejected_count = 0usize;
+
+    for file in decoded {
+        let total_bytes = file.data.len() as u64;
+        let msg_id = Uuid::new_v4().to_string();
+        let job_id = Uuid::new_v4().to_string();
+        let dest_path = match state
+            .vault
+            .allocate_media_path(&peer.device_id, &msg_id, &file.rel_path)
+        {
+            Ok(p) => p,
+            Err(e) => {
+                rejected_count += 1;
+                entries.push(BundleFileEntry {
+                    rel_path: file.rel_path,
+                    status: FileInitStatus::Rejected,
+                    total_bytes,
+                    file_blake3: None,
+                    reason: Some(e.to_string()),
+                });
+                continue;
+            }
+        };
+
+        let header_hash = blake3::hash(&file.data).to_hex().to_string();
+        let resume_key = compute_resume_key(&peer.device_id, &file.rel_path, total_bytes, &header_hash);
+
+        // Check if an identical verified file already exists in Vault.
+        let existing_dup = state.storage.lock().ok().and_then(|store| {
+            store.list_jobs(500).ok().and_then(|jobs| {
+                jobs.into_iter().find(|j| {
+                    j.direction == TransferDirection::Recv
+                        && j.status == JobStatus::Done
+                        && j.file_blake3.as_deref() == Some(file.blake3_hex.as_str())
+                        && j.rel_path == file.rel_path
+                        && j.local_path
+                            .as_deref()
+                            .map(|p| std::path::Path::new(p).exists())
+                            .unwrap_or(false)
+                })
+            })
+        });
+
+        if existing_dup.is_some() {
+            skipped_count += 1;
+            entries.push(BundleFileEntry {
+                rel_path: file.rel_path,
+                status: FileInitStatus::Skipped,
+                total_bytes,
+                file_blake3: Some(file.blake3_hex),
+                reason: Some("Already stored in Vault.".into()),
+            });
+            continue;
+        }
+
+        // Write via temp file inside staging then rename atomically into Vault media.
+        let part_path = state.vault.staging_part_path(&job_id);
+        let write_ok = std::fs::write(&part_path, &file.data).is_ok()
+            && state.vault.commit_part_to_media(&part_path, &dest_path).is_ok();
+        if !write_ok {
+            let _ = std::fs::remove_file(&part_path);
+            rejected_count += 1;
+            entries.push(BundleFileEntry {
+                rel_path: file.rel_path,
+                status: FileInitStatus::Rejected,
+                total_bytes,
+                file_blake3: None,
+                reason: Some("Failed to write file into QuickTransfer Vault.".into()),
+            });
+            continue;
+        }
+
+        let dest_str = dest_path.to_string_lossy().to_string();
+        let filename = file
+            .rel_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&file.rel_path)
+            .to_owned();
+        let now = now_unix_secs();
+
+        if let Ok(storage) = state.storage.lock() {
+            let _ = storage.create_job(&TransferJob {
+                job_id: job_id.clone(),
+                batch_id: batch_id.clone(),
+                resume_key,
+                peer_id: peer.device_id.clone(),
+                peer_name: peer.display_name.clone(),
+                direction: TransferDirection::Recv,
+                rel_path: file.rel_path.clone(),
+                local_path: Some(dest_str.clone()),
+                total_bytes,
+                chunk_size: total_bytes.max(1),
+                header_blake3: header_hash,
+                file_blake3: Some(file.blake3_hex.clone()),
+                bytes_verified: total_bytes,
+                conflict_policy: ConflictPolicy::AutoRename,
+                status: JobStatus::Done,
+                error_message: None,
+                created_at: now,
+                updated_at: now,
+            });
+            let _ = storage.insert_chat_message(&ChatMessage {
+                msg_id: msg_id.clone(),
+                peer_id: peer.device_id.clone(),
+                peer_name: peer.display_name.clone(),
+                direction: TransferDirection::Recv,
+                kind: ChatMessageKind::from_filename(&filename),
+                body: file.rel_path.clone(),
+                job_id: Some(job_id.clone()),
+                original_filename: Some(filename.clone()),
+                mime_type: Some(guess_mime_type(&filename)),
+                total_bytes: Some(total_bytes),
+                file_blake3: Some(file.blake3_hex.clone()),
+                vault_path: Some(dest_str.clone()),
+                delivery_status: MessageDeliveryStatus::Delivered,
+                created_at: now,
+                updated_at: now,
+            });
+        }
+
+        let _ = state.events.send(EngineEvent::TransferCompleted {
+            job_id,
+            msg_id: Some(msg_id),
+            peer_id: peer.device_id.clone(),
+            rel_path: file.rel_path.clone(),
+            vault_path: dest_str,
+            total_bytes,
+        });
+
+        received_count += 1;
+        entries.push(BundleFileEntry {
+            rel_path: file.rel_path,
+            status: FileInitStatus::Accepted,
+            total_bytes,
+            file_blake3: Some(file.blake3_hex),
+            reason: None,
+        });
+    }
+
+    (
+        StatusCode::OK,
+        Json(BundleTransferResponse {
+            batch_id,
+            received_count,
+            skipped_count,
+            rejected_count,
+            files: entries,
         }),
     )
         .into_response()

@@ -120,6 +120,65 @@ pub fn probe_multicast_support() -> Result<(), DiscoveryError> {
     Ok(())
 }
 
+/// Returns `true` when discovery has found zero peers long enough to suspect router AP isolation.
+pub fn should_show_ap_isolation_hint(elapsed_secs: u64, discovered_count: usize) -> bool {
+    discovered_count == 0 && elapsed_secs >= AP_ISOLATION_HINT_SECS
+}
+
+/// Bounded TCP port sweep across local `/24` IPv4 subnets for Tier 4 fallback when
+/// mDNS and UDP multicast are blocked by AP isolation or strict Wi-Fi routers.
+pub async fn scan_local_subnets_for_port(port: u16, timeout: Duration) -> Vec<SocketAddr> {
+    use tokio::sync::Semaphore;
+    let local_ips: Vec<Ipv4Addr> = list_local_interfaces()
+        .into_iter()
+        .filter_map(|i| match i.ip {
+            IpAddr::V4(v4) if !v4.is_loopback() && v4.is_private() => Some(v4),
+            _ => None,
+        })
+        .collect();
+
+    let mut targets = Vec::new();
+    let mut seen_prefixes = std::collections::HashSet::new();
+    for ip in local_ips {
+        let [a, b, c, self_last] = ip.octets();
+        if !seen_prefixes.insert((a, b, c)) {
+            continue;
+        }
+        for host in 1u8..=254 {
+            if host == self_last {
+                continue;
+            }
+            targets.push(SocketAddr::V4(SocketAddrV4::new(
+                Ipv4Addr::new(a, b, c, host),
+                port,
+            )));
+        }
+    }
+
+    let sem = Arc::new(Semaphore::new(64));
+    let mut handles = Vec::with_capacity(targets.len());
+    for addr in targets {
+        let sem = Arc::clone(&sem);
+        handles.push(tokio::spawn(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return None;
+            };
+            match tokio::time::timeout(timeout, tokio::net::TcpStream::connect(addr)).await {
+                Ok(Ok(_stream)) => Some(addr),
+                _ => None,
+            }
+        }));
+    }
+
+    let mut open = Vec::new();
+    for h in handles {
+        if let Ok(Some(addr)) = h.await {
+            open.push(addr);
+        }
+    }
+    open
+}
+
 fn build_multicast_socket(port: u16) -> Result<Socket, DiscoveryError> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;

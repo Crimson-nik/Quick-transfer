@@ -5,10 +5,13 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use transfer_core::{
-    pair_with_peer, send_clipboard, send_file, short_fingerprint, CheckStatus, EngineConfig,
-    EngineEvent, QuickTransferEngine, SendOptions, Vault,
+    pair_with_peer, send_clipboard, send_directory, send_file, short_fingerprint, CheckStatus,
+    EngineConfig, EngineEvent, QuickTransferEngine, SendOptions, Vault,
 };
-use transfer_discovery::{list_lan_ipv4_strings, parse_manual_addr};
+use transfer_discovery::{
+    list_lan_ipv4_strings, parse_manual_addr, scan_local_subnets_for_port,
+    should_show_ap_isolation_hint,
+};
 use transfer_protocol::{
     ClipboardKind, ClipboardPayload, ConflictPolicy, QrPairingPayload, DEFAULT_PORT,
 };
@@ -62,6 +65,35 @@ enum Commands {
         #[arg(long)]
         cap_mbps: Option<f64>,
     },
+    /// Send an entire folder (small files bundled automatically; large files resumable!).
+    SendDir {
+        /// Paired device name/ID, or explicit IP:PORT.
+        peer: String,
+        /// Folder path to send recursively.
+        dir: PathBuf,
+        /// Optional bandwidth cap in MiB/s for large files.
+        #[arg(long)]
+        cap_mbps: Option<f64>,
+    },
+    /// Discover QuickTransfer devices on the LAN (with optional subnet scan fallback).
+    Discover {
+        /// Wait time in seconds for mDNS/UDP discovery.
+        #[arg(long, default_value_t = 4)]
+        wait_secs: u64,
+        /// Also perform a bounded `/24` TCP port sweep (helps bypass blocked multicast).
+        #[arg(long, default_value_t = false)]
+        scan_subnet: bool,
+        /// Target port for subnet scanning.
+        #[arg(long, default_value_t = DEFAULT_PORT)]
+        port: u16,
+    },
+    /// Re-link a chat message to an externally moved/renamed file.
+    Relocate {
+        /// Chat message ID.
+        msg_id: String,
+        /// New existing file path on disk.
+        new_path: PathBuf,
+    },
     /// Send an encrypted chat message (or URL) to a paired peer.
     Msg {
         /// Paired device name/ID, or explicit IP:PORT.
@@ -101,8 +133,15 @@ enum Commands {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// Show dedicated QuickTransfer Vault path, free space, and per-peer usage.
-    Vault,
+    /// Show dedicated QuickTransfer Vault path, free space, per-peer usage, and maintenance.
+    Vault {
+        /// Delete orphaned `.part` staging files older than 7 days.
+        #[arg(long, default_value_t = false)]
+        cleanup: bool,
+        /// Free Vault space for files that already have a live external "Save As" export.
+        #[arg(long, default_value_t = false)]
+        reclaim_exported: bool,
+    },
     /// Run network, port, multicast, firewall, and Vault diagnostics.
     Doctor {
         #[arg(long, default_value_t = DEFAULT_PORT)]
@@ -285,6 +324,112 @@ async fn run() -> Result<(), String> {
             engine.shutdown().await;
         }
 
+        Commands::SendDir {
+            peer,
+            dir,
+            cap_mbps,
+        } => {
+            let engine = start_client_engine(&cli.name, vault_root).await?;
+            let (trusted, addr) = resolve_peer_and_addr(&engine, &peer)?;
+            let cap_bps = cap_mbps.map(|m| (m * 1024.0 * 1024.0) as u64);
+            let summary = send_directory(
+                &engine.identity,
+                &engine.storage,
+                &trusted,
+                addr,
+                &dir,
+                SendOptions {
+                    conflict_policy: ConflictPolicy::AutoRename,
+                    bandwidth_cap_bps: cap_bps,
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+                |p| {
+                    let pct = if p.total_bytes == 0 {
+                        100.0
+                    } else {
+                        (p.bytes_sent as f64 / p.total_bytes as f64) * 100.0
+                    };
+                    eprint!("\r  Streaming {} {:5.1}%", p.rel_path, pct);
+                },
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            eprintln!();
+            println!(
+                "Folder done ({} total): bundled={} (skipped={}), large={} (skipped={}), failed={}",
+                summary.total_files,
+                summary.bundled_received,
+                summary.bundled_skipped,
+                summary.large_files_sent,
+                summary.large_files_skipped,
+                summary.failed_files
+            );
+            engine.shutdown().await;
+        }
+
+        Commands::Discover {
+            wait_secs,
+            scan_subnet,
+            port,
+        } => {
+            let engine = QuickTransferEngine::start(EngineConfig {
+                display_name: cli.name,
+                vault_root,
+                listen_port: 0,
+                default_auto_accept: true,
+                enable_discovery: true,
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+            println!("Scanning LAN for QuickTransfer peers ({wait_secs}s)...");
+            tokio::time::sleep(std::time::Duration::from_secs(wait_secs)).await;
+            let peers = engine.discovered_peers();
+            if peers.is_empty() {
+                if should_show_ap_isolation_hint(wait_secs, 0) {
+                    println!("No peers found via mDNS/UDP (router AP isolation may be active).");
+                    println!("Tip: try `--scan-subnet`, use Phone Hotspot, or pair via QR/URI.");
+                } else {
+                    println!("No peers discovered yet.");
+                }
+            } else {
+                for p in &peers {
+                    println!(
+                        "  {} [{}] {}:{} (via {}, fp={})",
+                        p.display_name,
+                        p.platform.as_str(),
+                        p.ip,
+                        p.port,
+                        p.source,
+                        short_fingerprint(&p.cert_sha256)
+                    );
+                }
+            }
+
+            if scan_subnet {
+                println!("Sweeping local /24 subnet(s) on TCP port {port}...");
+                let open = scan_local_subnets_for_port(port, std::time::Duration::from_millis(250)).await;
+                if open.is_empty() {
+                    println!("  No hosts listening on port {port}.");
+                } else {
+                    for addr in open {
+                        println!("  Reachable candidate: {addr}");
+                    }
+                }
+            }
+            engine.shutdown().await;
+        }
+
+        Commands::Relocate { msg_id, new_path } => {
+            let vault = Vault::open(&vault_root).map_err(|e| e.to_string())?;
+            let storage = Storage::open(vault.db_path()).map_err(|e| e.to_string())?;
+            vault
+                .relocate_external_file(&storage, &msg_id, &new_path)
+                .map_err(|e| e.to_string())?;
+            println!("Re-linked chat message '{msg_id}' to '{}'.", new_path.display());
+        }
+
         Commands::Msg { peer, text } => {
             let body = text.join(" ");
             if body.trim().is_empty() {
@@ -436,16 +581,38 @@ async fn run() -> Result<(), String> {
             }
         }
 
-        Commands::Vault => {
+        Commands::Vault {
+            cleanup,
+            reclaim_exported,
+        } => {
             let vault = Vault::open(&vault_root).map_err(|e| e.to_string())?;
             let storage = Storage::open(vault.db_path()).map_err(|e| e.to_string())?;
+            if cleanup {
+                let active = storage.active_resumable_job_ids().map_err(|e| e.to_string())?;
+                let removed = vault.cleanup_default_stale(&active).map_err(|e| e.to_string())?;
+                println!("Cleaned up {removed} orphaned stale `.part` file(s).");
+            }
+            if reclaim_exported {
+                let (files, bytes) = vault
+                    .reclaim_exported_vault_copies(&storage)
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "Reclaimed {files} Vault copy/copies ({}) — external exported files remain linked in chat!",
+                    format_bytes(bytes)
+                );
+            }
             let free = vault.available_space_bytes().unwrap_or(0);
             println!("QuickTransfer Vault: {}", vault.root().display());
             println!("  Free Disk Space  : {}", format_bytes(free));
             println!("  Staging Dir      : {}", vault.staging_dir().display());
             println!("  Media Dir        : {}", vault.media_dir().display());
             for t in storage.list_chat_threads().unwrap_or_default() {
-                println!("  Peer {:<18} : {} ({} msgs)", t.peer_name, format_bytes(t.vault_bytes), t.message_count);
+                println!(
+                    "  Peer {:<18} : {} ({} msgs)",
+                    t.peer_name,
+                    format_bytes(t.vault_bytes),
+                    t.message_count
+                );
             }
         }
 

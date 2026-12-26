@@ -5,8 +5,8 @@ use std::path::Path;
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
 use transfer_core::{
-    compute_file_blake3, flush_queued_messages, pair_with_peer, send_clipboard, send_file,
-    EngineConfig, QuickTransferEngine, SendOptions,
+    compute_file_blake3, flush_queued_messages, pair_with_peer, send_clipboard, send_directory,
+    send_file, EngineConfig, QuickTransferEngine, SendOptions,
 };
 use transfer_protocol::{ClipboardKind, ClipboardPayload};
 use transfer_storage::{ExportMode, MessageDeliveryStatus};
@@ -243,7 +243,10 @@ async fn full_resume_after_receiver_restart_duplicate_skip_and_save_as_flow() {
     // 10. Offline queued message delivers on reconnect!
     recv.shutdown().await;
     let dead_addr = SocketAddr::from(([127, 0, 0, 1], 1));
-    let queued = send.send_message(&paired, dead_addr, "See you online!").await.unwrap();
+    let queued = send
+        .send_message(&paired, dead_addr, "See you online!")
+        .await
+        .unwrap();
     assert_eq!(queued.delivery_status, MessageDeliveryStatus::Queued);
 
     let recv = start_test_engine("Desktop-Vault", recv_dir.path()).await;
@@ -258,6 +261,241 @@ async fn full_resume_after_receiver_restart_duplicate_skip_and_save_as_flow() {
         .list_chat_messages(&send.identity.device_id, 50)
         .unwrap();
     assert!(final_msgs.iter().any(|m| m.body == "See you online!"));
+
+    send.shutdown().await;
+    recv.shutdown().await;
+}
+
+#[tokio::test]
+async fn directory_bundle_streams_120_small_files_and_reclaim_keeps_chat_live() {
+    let recv_dir = tempdir().unwrap();
+    let send_dir = tempdir().unwrap();
+    let folder = tempdir().unwrap();
+    let export_dir = tempdir().unwrap();
+
+    // Create 120 small files across nested subdirectories.
+    let sub_a = folder.path().join("photos");
+    let sub_b = folder.path().join("notes");
+    std::fs::create_dir_all(&sub_a).unwrap();
+    std::fs::create_dir_all(&sub_b).unwrap();
+    for i in 0..60 {
+        std::fs::write(sub_a.join(format!("img_{i:03}.jpg")), format!("jpeg-bytes-{i}")).unwrap();
+        std::fs::write(sub_b.join(format!("note_{i:03}.txt")), format!("note-bytes-{i}")).unwrap();
+    }
+
+    let recv = start_test_engine("PC-Bundle-Recv", recv_dir.path()).await;
+    let send = start_test_engine("Phone-Bundle-Send", send_dir.path()).await;
+    let recv_addr = loopback(recv.bound_addr);
+
+    let (pin, _) = recv.pairing.generate_pin();
+    let paired = pair_with_peer(&send.identity, &send.storage, recv_addr, &pin, None)
+        .await
+        .unwrap();
+
+    let summary = send_directory(
+        &send.identity,
+        &send.storage,
+        &paired,
+        recv_addr,
+        folder.path(),
+        SendOptions::default(),
+        CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .expect("directory bundle transfer must succeed");
+
+    assert_eq!(summary.total_files, 120);
+    assert_eq!(summary.bundled_received, 120);
+    assert_eq!(summary.failed_files, 0);
+
+    // Re-sending the same folder skips all 120 duplicates cleanly!
+    let summary2 = send_directory(
+        &send.identity,
+        &send.storage,
+        &paired,
+        recv_addr,
+        folder.path(),
+        SendOptions::default(),
+        CancellationToken::new(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary2.bundled_skipped, 120);
+    assert_eq!(summary2.bundled_received, 0);
+
+    // Export one file via Copy, then reclaim Vault space -> chat STILL resolves export!
+    let msg = recv
+        .storage
+        .lock()
+        .unwrap()
+        .list_chat_messages(&send.identity.device_id, 200)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    let orig_vault = Path::new(msg.vault_path.as_deref().unwrap()).to_path_buf();
+    let exported = export_dir.path().join("kept_copy.txt");
+    recv.save_as(&msg.msg_id, &exported, ExportMode::Copy).unwrap();
+
+    let (reclaimed_files, reclaimed_bytes) = recv
+        .vault
+        .reclaim_exported_vault_copies(&recv.storage.lock().unwrap())
+        .unwrap();
+    assert_eq!(reclaimed_files, 1);
+    assert!(reclaimed_bytes > 0);
+    assert!(!orig_vault.exists());
+    assert!(exported.exists());
+    assert_eq!(
+        recv.storage
+            .lock()
+            .unwrap()
+            .resolve_accessible_path(&msg.msg_id)
+            .unwrap()
+            .as_deref(),
+        Some(exported.to_string_lossy().as_ref())
+    );
+
+    send.shutdown().await;
+    recv.shutdown().await;
+}
+
+#[tokio::test]
+async fn security_rejects_untrusted_peers_corrupt_chunks_and_path_traversal() {
+    use transfer_core::identity::build_pinned_http_client;
+    use transfer_protocol::constants::{
+        HEADER_CHUNK_BLAKE3, HEADER_CHUNK_INDEX, HEADER_CHUNK_OFFSET, HEADER_DEVICE_ID,
+    };
+    use transfer_protocol::{
+        ChatMessageKind, ChatMessageRequest, ConflictPolicy, FileInitStatus, TransferFileRequest,
+        TransferInitRequest, TransferInitResponse,
+    };
+
+    let recv_dir = tempdir().unwrap();
+    let send_dir = tempdir().unwrap();
+    let recv = start_test_engine("Secure-Recv", recv_dir.path()).await;
+    let send = start_test_engine("Secure-Send", send_dir.path()).await;
+    let recv_addr = loopback(recv.bound_addr);
+
+    let (client, _) = build_pinned_http_client(Some(recv.identity.cert_sha256.clone())).unwrap();
+
+    // 1. Untrusted peer blocked on chat and clipboard!
+    let chat_status = client
+        .post(format!("https://{recv_addr}/v1/chat/message"))
+        .header(HEADER_DEVICE_ID, "stranger-id")
+        .json(&ChatMessageRequest {
+            msg_id: "untrusted-1".into(),
+            sender_device_id: "stranger-id".into(),
+            sender_name: "Stranger".into(),
+            kind: ChatMessageKind::Text,
+            body: "spam".into(),
+            sent_at: 1,
+        })
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(chat_status, reqwest::StatusCode::FORBIDDEN);
+
+    let clip_status = client
+        .post(format!("https://{recv_addr}/v1/clipboard"))
+        .header(HEADER_DEVICE_ID, "stranger-id")
+        .json(&ClipboardPayload {
+            kind: ClipboardKind::Text,
+            text: Some("evil".into()),
+            image_base64: None,
+            mime_type: None,
+            auto_open_url: false,
+        })
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(clip_status, reqwest::StatusCode::FORBIDDEN);
+
+    // 2. Pair legitimately, then test path traversal rejection & corrupt chunk rejection.
+    let (pin, _) = recv.pairing.generate_pin();
+    let _paired = pair_with_peer(&send.identity, &send.storage, recv_addr, &pin, None)
+        .await
+        .unwrap();
+
+    let traversal_resp: TransferInitResponse = client
+        .post(format!("https://{recv_addr}/v1/transfer/init"))
+        .json(&TransferInitRequest {
+            batch_id: "b-sec".into(),
+            sender_device_id: send.identity.device_id.clone(),
+            sender_name: send.identity.display_name.clone(),
+            files: vec![TransferFileRequest {
+                job_id: "j-evil".into(),
+                rel_path: "../../windows/evil.exe".into(),
+                total_bytes: 16,
+                chunk_size: 1024,
+                header_blake3: "abc".into(),
+                file_blake3: None,
+                modified_at: None,
+                conflict_policy: ConflictPolicy::AutoRename,
+            }],
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(traversal_resp.decisions[0].status, FileInitStatus::Rejected);
+
+    // 3. Valid init followed by a corrupted chunk -> MUST be rejected with 400!
+    let ok_init: TransferInitResponse = client
+        .post(format!("https://{recv_addr}/v1/transfer/init"))
+        .json(&TransferInitRequest {
+            batch_id: "b-corrupt".into(),
+            sender_device_id: send.identity.device_id.clone(),
+            sender_name: send.identity.display_name.clone(),
+            files: vec![TransferFileRequest {
+                job_id: "j-corrupt".into(),
+                rel_path: "CON.txt".into(), // Windows reserved name safely sanitized!
+                total_bytes: 11,
+                chunk_size: 1024,
+                header_blake3: "hdr".into(),
+                file_blake3: None,
+                modified_at: None,
+                conflict_policy: ConflictPolicy::AutoRename,
+            }],
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ok_init.decisions[0].status, FileInitStatus::Accepted);
+
+    let bad_chunk_status = client
+        .put(format!("https://{recv_addr}/v1/transfer/j-corrupt/chunk"))
+        .header(HEADER_CHUNK_INDEX, "0")
+        .header(HEADER_CHUNK_OFFSET, "0")
+        .header(HEADER_CHUNK_BLAKE3, "0000000000000000")
+        .body("hello world")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(bad_chunk_status, reqwest::StatusCode::BAD_REQUEST);
+
+    // Retry with correct hash succeeds!
+    let good_hash = blake3::hash(b"hello world").to_hex().to_string();
+    let good_chunk_status = client
+        .put(format!("https://{recv_addr}/v1/transfer/j-corrupt/chunk"))
+        .header(HEADER_CHUNK_INDEX, "0")
+        .header(HEADER_CHUNK_OFFSET, "0")
+        .header(HEADER_CHUNK_BLAKE3, good_hash)
+        .body("hello world")
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(good_chunk_status, reqwest::StatusCode::OK);
 
     send.shutdown().await;
     recv.shutdown().await;

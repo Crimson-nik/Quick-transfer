@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Also check [graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md) and [graphify-out/graph.json](graphify-out/graph.json) before broad code searches.
 
-**Last Updated**: 2026-12-26 (Phase 1 complete & verified)
-**Current Phase**: Phase 1 DONE → Next: Phase 2 (Subnet Probe, Small-File Bundling, Real-LAN Testing) & Phase 3 (Pure Rust `iced` Desktop App)
+**Last Updated**: 2026-12-26 (Phase 2 complete & GitHub-ready)
+**Current Phase**: Phase 2 DONE → Ready for user testing & GitHub push, then Phase 3 (Pure Rust `iced` + `wgpu` Desktop App)
 
 ---
 
@@ -85,6 +85,9 @@
 | 2026-12-26 | Phase 1 | `cargo clippy --offline --workspace --all-targets -- -D warnings` | PASS (0 warnings) |
 | 2026-12-26 | Phase 1 | `quicktransfer.exe doctor` | PASS (4/4 checks `[PASS]`: interfaces, port 53318, multicast, Vault) |
 | 2026-12-26 | Phase 1 | `graphify` rebuild | PASS (**559 nodes, 1,357 edges, 17 communities**) |
+| 2026-12-26 | Phase 2 | `cargo test --offline --workspace` | PASS (**23/23** — protocol 10, storage 5, discovery 2, core unit 2, core e2e 4) |
+| 2026-12-26 | Phase 2 | `cargo clippy --offline --workspace --all-targets -- -D warnings` | PASS (0 warnings) |
+| 2026-12-26 | Phase 2 | `graphify` rebuild | PASS (**612 nodes, 1,500 edges, 26 communities**) |
 
 ### End-to-End Scenarios Verified in `tests/e2e_engine.rs`
 - Wrong PIN rejected; valid PIN succeeds; reused PIN rejected.
@@ -100,12 +103,13 @@
 
 ## Roadmap & Exact Next Steps
 
-### Phase 2 — Multi-Tier Fallback, Small-File Bundling & Vault Polish (Next)
-- [ ] Add `POST /v1/transfer/{job_id}/bundle` uncompressed framed streaming for folders of hundreds of small files (`< 256 KB`).
-- [ ] Add subnet probe fallback (when mDNS & multicast are blocked) + AP-isolation detection (>5 s with 0 peers).
-- [ ] Add "Relocate missing export" + "Free Vault space for already-exported files" helpers in `Vault`.
-- [ ] Add `quicktransfer send-dir <peer> <folder>` and live `quicktransfer vault cleanup` commands.
-- [ ] Add unit/e2e tests for corrupted chunk rejection + retry, path traversal rejection on `/v1/transfer/init`, and untrusted peer rejection on `/v1/chat/message` & `/v1/clipboard`.
+### Phase 2 — Multi-Tier Fallback, Small-File Bundling & GitHub Readiness (Complete)
+- [x] Added `QTBUNDL1` uncompressed framed streaming (`crates/transfer-core/src/bundle.rs` + `POST /v1/transfer/bundle` with 68 MiB body limit; 32 MiB on chunk route) for folders of hundreds of small files (`< 256 KiB`).
+- [x] Added bounded `/24` subnet TCP port sweep fallback + `should_show_ap_isolation_hint` in `transfer-discovery`.
+- [x] Added `Vault::reclaim_exported_vault_copies` & `Vault::relocate_external_file` so Vault space can be reclaimed while chat links stay 100% live.
+- [x] Added CLI commands: `send-dir`, `discover [--scan-subnet]`, `vault [--cleanup] [--reclaim-exported]`, `relocate`.
+- [x] Added end-to-end tests: 120-file bundle + 120 duplicate skip + reclaim-exported keeping chat live; untrusted peer `403` rejection on chat/clipboard; path traversal `../../windows/evil.exe` rejection; corrupt chunk `400` rejection + clean retry; `CON.txt` safe sanitization.
+- [x] GitHub-ready repo: `README.md`, `LICENSE` (MIT), `CONTRIBUTING.md`, `.github/workflows/ci.yml` (Ubuntu + Windows).
 
 ### Phase 3 — Pure Rust Desktop App (`crates/transfer-desktop`, `iced` + `wgpu`)
 - [ ] Chat-first split view: paired devices sidebar (online dots, unread/Vault size) + encrypted chat thread with inline image/file/video bubbles, live tabular-nums MB/s & ETA progress, pause/resume/cancel, **Open**, **Show in Folder**, **Save As (Copy / Move)** buttons!

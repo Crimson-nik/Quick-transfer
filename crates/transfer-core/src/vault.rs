@@ -288,6 +288,69 @@ impl Vault {
     pub fn cleanup_default_stale(&self, active_job_ids: &HashSet<String>) -> Result<usize, EngineError> {
         self.cleanup_stale_staging(active_job_ids, STALE_PART_MAX_AGE_SECS)
     }
+
+    /// Safely frees Vault disk space by removing Vault copies ONLY for chat attachments
+    /// that already have at least one **existing** external "Save As" export on disk.
+    /// Chat messages remain 100% accessible via `resolve_accessible_path`.
+    pub fn reclaim_exported_vault_copies(
+        &self,
+        storage: &Storage,
+    ) -> Result<(usize, u64), EngineError> {
+        let mut reclaimed_files = 0usize;
+        let mut reclaimed_bytes = 0u64;
+        for thread in storage.list_chat_threads()? {
+            for msg in storage.list_chat_messages(&thread.peer_id, 5000)? {
+                let Some(vp) = &msg.vault_path else { continue };
+                let vault_file = Path::new(vp);
+                if !vault_file.exists() {
+                    continue;
+                }
+                let has_live_export = storage
+                    .list_file_exports(&msg.msg_id)?
+                    .into_iter()
+                    .any(|e| {
+                        let p = Path::new(&e.exported_path);
+                        p != vault_file && p.exists()
+                    });
+                if !has_live_export {
+                    continue;
+                }
+                let size = vault_file.metadata().map(|m| m.len()).unwrap_or(0);
+                if fs::remove_file(vault_file).is_ok() {
+                    storage.clear_chat_vault_path(&msg.msg_id)?;
+                    reclaimed_files += 1;
+                    reclaimed_bytes += size;
+                }
+            }
+        }
+        Ok((reclaimed_files, reclaimed_bytes))
+    }
+
+    /// Re-links a chat attachment to a new external path if the user moved or renamed
+    /// the file outside QuickTransfer.
+    pub fn relocate_external_file(
+        &self,
+        storage: &Storage,
+        msg_id: &str,
+        new_path: &Path,
+    ) -> Result<(), EngineError> {
+        if !new_path.exists() {
+            return Err(EngineError::NotFound(format!(
+                "Selected file '{}' does not exist.",
+                new_path.display()
+            )));
+        }
+        let msg = storage
+            .get_chat_message(msg_id)?
+            .ok_or_else(|| EngineError::NotFound(format!("Chat message '{msg_id}' not found.")))?;
+        storage.record_file_export(
+            msg_id,
+            msg.job_id.as_deref(),
+            &new_path.to_string_lossy(),
+            ExportMode::Move,
+        )?;
+        Ok(())
+    }
 }
 
 /// Computes the fast `header_blake3` fingerprint over the first 64 KiB + last 64 KiB + file size.

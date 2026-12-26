@@ -441,6 +441,28 @@ pub struct ChatMessageAck {
     pub duplicate: bool,
 }
 
+/// Summary of one file accepted/skipped/rejected inside `POST /v1/transfer/bundle`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleFileEntry {
+    pub rel_path: String,
+    pub status: FileInitStatus,
+    pub total_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_blake3: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Response payload returned by `POST /v1/transfer/bundle`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleTransferResponse {
+    pub batch_id: String,
+    pub received_count: usize,
+    pub skipped_count: usize,
+    pub rejected_count: usize,
+    pub files: Vec<BundleFileEntry>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
