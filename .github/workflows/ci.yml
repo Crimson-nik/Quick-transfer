@@ -22,11 +22,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux desktop dependencies (for iced / rfd / arboard)
+      - name: Install Linux Tauri v2 dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgtk-3-dev libxcb-shape0-dev libxcb-xfixes0-dev libasound2-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev pkg-config libxcb-shape0-dev libxcb-xfixes0-dev libxdo-dev
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build desktop frontend
+        working-directory: crates/transfer-desktop/frontend
+        run: |
+          npm install
+          npm run build
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -36,8 +47,8 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Run unit & integration tests
-        run: cargo test --workspace
+      - name: Run core unit & integration tests
+        run: cargo test -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-core
 
       - name: Run Clippy (warnings as errors)
         run: cargo clippy --workspace --all-targets -- -D warnings

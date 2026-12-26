@@ -1,2 +1,0 @@
-# Exclude generated knowledge graph visualization from GitHub language statistics
-graphify-out/** linguist-generated=true

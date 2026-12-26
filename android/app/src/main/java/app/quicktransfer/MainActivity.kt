@@ -18,7 +18,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import java.util.Locale
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,20 +36,20 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
-// Bottle Green Frosted-Glass Palette (mirrors Desktop!)
-private val DarkBg = Color(0xFF051F18)
-private val DarkBgMid = Color(0xFF0A362A)
-private val DarkBgEnd = Color(0xFF145944)
-private val DarkCard = Color(0xA60B2E24)
-private val DarkAccent = Color(0xFF34D399)
-private val DarkHairline = Color(0x2EA7F3D0)
+// Cobalt Topography Glass Palette (matches Desktop!)
+private val DarkBg = Color(0xFF060A14)
+private val DarkBgMid = Color(0xFF0B1224)
+private val DarkBgEnd = Color(0xFF101C3A)
+private val DarkCard = Color(0xB80E162B)
+private val DarkAccent = Color(0xFF4F7CFF)
+private val DarkHairline = Color(0x2893B4FF)
 
-private val LightBg = Color(0xFFEAF4F0)
-private val LightBgMid = Color(0xFFF3F9F6)
-private val LightBgEnd = Color(0xFFD0E9DF)
-private val LightCard = Color(0xC2FFFFFF)
-private val LightAccent = Color(0xFF0D6E52)
-private val LightHairline = Color(0x240A3E2F)
+private val LightBg = Color(0xFFF4F6FB)
+private val LightBgMid = Color(0xFFEEF2FA)
+private val LightBgEnd = Color(0xFFE3EAF8)
+private val LightCard = Color(0xD9FFFFFF)
+private val LightAccent = Color(0xFF345CE0)
+private val LightHairline = Color(0x200F172A)
 
 data class PeerItem(
     val deviceId: String,
@@ -81,11 +83,11 @@ class MainActivity : ComponentActivity() {
             val scheme = if (isDark) {
                 darkColorScheme(
                     primary = DarkAccent,
-                    onPrimary = Color(0xFF041812),
+                    onPrimary = Color.White,
                     background = DarkBg,
                     surface = DarkCard,
-                    onBackground = Color(0xFFECFDF5),
-                    onSurface = Color(0xFFECFDF5),
+                    onBackground = Color(0xFFF1F5FF),
+                    onSurface = Color(0xFFF1F5FF),
                 )
             } else {
                 lightColorScheme(
@@ -93,8 +95,8 @@ class MainActivity : ComponentActivity() {
                     onPrimary = Color.White,
                     background = LightBg,
                     surface = LightCard,
-                    onBackground = Color(0xFF06281E),
-                    onSurface = Color(0xFF06281E),
+                    onBackground = Color(0xFF0F172A),
+                    onSurface = Color(0xFF0F172A),
                 )
             }
 
@@ -326,7 +328,7 @@ fun QuickTransferScreen(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                 ) {
                     IconButton(onClick = { selectedPeer = null; refreshPeers() }) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                     Column(Modifier.weight(1f)) {
                         Text(peer.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -577,9 +579,9 @@ private fun formatBytes(bytes: Long): String {
     val mb = kb / 1024.0
     val gb = mb / 1024.0
     return when {
-        gb >= 1 -> String.format("%.2f GiB", gb)
-        mb >= 1 -> String.format("%.1f MiB", mb)
-        kb >= 1 -> String.format("%.0f KiB", kb)
+        gb >= 1 -> String.format(Locale.US, "%.2f GiB", gb)
+        mb >= 1 -> String.format(Locale.US, "%.1f MiB", mb)
+        kb >= 1 -> String.format(Locale.US, "%.0f KiB", kb)
         else -> "$bytes B"
     }
 }

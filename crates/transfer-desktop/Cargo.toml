@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Pure Rust desktop GUI for QuickTransfer (iced + wgpu) featuring chat-first file transfers, dedicated Vault, Smart Save As, QR pairing, and animated ambient backgrounds."
+description = "QuickTransfer desktop app powered by Tauri v2 + React + WebGL2 Topography UI on top of the Rust transfer-core engine."
 
 [[bin]]
 name = "quicktransfer-desktop"
@@ -13,13 +13,16 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
 [dependencies]
 arboard.workspace = true
-futures-util.workspace = true
-iced.workspace = true
 open.workspace = true
-qrcode.workspace = true
 rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["custom-protocol"] }
 tokio.workspace = true
 tokio-util.workspace = true
 tracing-subscriber.workspace = true

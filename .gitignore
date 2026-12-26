@@ -2,6 +2,7 @@
 /target
 **/node_modules
 **/dist
+crates/transfer-desktop/gen/
 android/.gradle
 android/**/build
 android/local.properties
@@ -26,7 +27,5 @@ Thumbs.db
 # Private local reference PDFs (never push to GitHub)
 *.pdf
 
-# Graphify ephemeral sidecars (keep graph.json, GRAPH_REPORT.md, graph.html)
-graphify-out/.graphify_*
-graphify-out/cache/
-graphify-out/needs_update
+# Local graphify knowledge graph (kept locally, never pushed to GitHub)
+graphify-out/
