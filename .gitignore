@@ -11,6 +11,10 @@ android/local.properties
 *.part
 .transfer_tmp/
 test_*_vault/
+QuickTransfer_Vault/
+QuickTransfer_WebView/
+QuickTransfer_Config/
+quicktransfer-crash.log
 exported_*.bin
 *.db
 *.db-wal

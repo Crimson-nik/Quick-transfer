@@ -43,7 +43,9 @@
 - **Graphify Python**: `C:\Users\Nikunj J\AppData\Roaming\uv\tools\graphifyy\Scripts\python.exe`
 - **Not installed locally**: `java` / JDK 17, Android SDK/NDK, `cargo-ndk` (APK compiles in GitHub Actions).
 - **Sandbox Note**: HTTPS (`crates.io`, `npmjs.org`) requires `BypassSandbox: true` only for `cargo fetch` and `npm install`. Run `npm run build` and `cargo build/test/clippy --offline` inside the sandbox.
-- **Tauri Packaging Note**: `tauri = { version = "2", features = ["custom-protocol"] }` is required so plain `cargo build --release -p transfer-desktop` embeds `frontend/dist` inside `quicktransfer-desktop.exe` (without `custom-protocol`, `tauri-macros` sets `dev = true`).
+- **Tauri Packaging Note**:
+  - `tauri = { version = "2", features = ["custom-protocol"] }` is required so plain `cargo build --release -p transfer-desktop` embeds `frontend/dist` inside `quicktransfer-desktop.exe`.
+  - `app.windows[0].create = false` in `tauri.conf.json` + runtime-probed `WebviewWindowBuilder::data_directory(...)` (`%LOCALAPPDATA%\app.quicktransfer.desktop` → `<ExeDir>\QuickTransfer_WebView` → `%TEMP%\QuickTransfer_WebView`) prevents `Access is denied. (os error 5)` on Windows hosts that restrict `%LOCALAPPDATA%` writes from unsigned executables. Same fallback applies to `desktop_config.txt`, and panics log to `quicktransfer-crash.log`.
 - **Proxy Note**: Always keep `.no_proxy()` on `reqwest::Client::builder()`.
 
 ---

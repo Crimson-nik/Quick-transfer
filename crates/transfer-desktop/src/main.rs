@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindowBuilder};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use transfer_core::{
@@ -36,17 +36,77 @@ impl Default for DesktopConfig {
     }
 }
 
-fn config_file_path() -> PathBuf {
+fn is_dir_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".qt_write_probe");
+    match std::fs::write(&probe, b"ok") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn resolve_writable_dir(candidates: Vec<PathBuf>) -> PathBuf {
+    for candidate in &candidates {
+        if is_dir_writable(candidate) {
+            return candidate.clone();
+        }
+    }
+    candidates
+        .into_iter()
+        .next()
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+fn resolve_webview_data_dir() -> PathBuf {
+    let mut candidates = Vec::new();
     #[cfg(windows)]
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join("app.quicktransfer.desktop"));
+    }
     #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("QuickTransfer").join("desktop_config.txt")
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        candidates.push(PathBuf::from(xdg).join("app.quicktransfer.desktop"));
+    } else if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("app.quicktransfer.desktop"),
+        );
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("QuickTransfer_WebView"));
+        }
+    }
+    candidates.push(std::env::temp_dir().join("QuickTransfer_WebView"));
+    resolve_writable_dir(candidates)
+}
+
+fn config_file_path() -> PathBuf {
+    let mut candidates = Vec::new();
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        candidates.push(PathBuf::from(appdata).join("QuickTransfer"));
+    }
+    #[cfg(not(windows))]
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        candidates.push(PathBuf::from(xdg).join("QuickTransfer"));
+    } else if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".config").join("QuickTransfer"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("QuickTransfer_Config"));
+        }
+    }
+    candidates.push(std::env::temp_dir().join("QuickTransfer_Config"));
+    resolve_writable_dir(candidates).join("desktop_config.txt")
 }
 
 fn load_config() -> DesktopConfig {
@@ -801,7 +861,21 @@ fn toggle_pin(state: State<'_, AppState>, msg_id: String, pinned: bool) -> Resul
         .map_err(|e| e.to_string())
 }
 
+fn install_crash_logger() {
+    let log_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(std::env::temp_dir);
+    let log_path = log_dir.join("quicktransfer-crash.log");
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = std::fs::write(&log_path, format!("QuickTransfer panic: {info}\n"));
+        default_hook(info);
+    }));
+}
+
 fn main() {
+    install_crash_logger();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -818,11 +892,20 @@ fn main() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+
+            // Create the main window with a guaranteed-writable WebView2 data directory
+            // (avoids `Access is denied. (os error 5)` when `%LOCALAPPDATA%` is restricted).
+            let wv_data_dir = resolve_webview_data_dir();
+            if let Some(win_cfg) = app.config().app.windows.first().cloned() {
+                WebviewWindowBuilder::from_config(&handle, &win_cfg)?
+                    .data_directory(wv_data_dir)
+                    .build()?;
+            }
+
             let cfg = load_config();
             let initial_vault = cfg.vault_root.clone().unwrap_or_else(Vault::default_root);
 
             let boot = tauri::async_runtime::block_on(boot_engine(initial_vault));
-            use tauri::Manager;
             let state = app.state::<AppState>();
             match boot {
                 Ok(eng) => {
