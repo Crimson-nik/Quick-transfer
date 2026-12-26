@@ -3,6 +3,9 @@ resolver = "2"
 members = [
     "crates/transfer-protocol",
     "crates/transfer-storage",
+    "crates/transfer-discovery",
+    "crates/transfer-core",
+    "crates/transfer-cli",
 ]
 
 [workspace.package]
@@ -12,12 +15,38 @@ license = "MIT"
 authors = ["QuickTransfer Contributors"]
 
 [workspace.dependencies]
+axum = "0.7"
 base64 = "0.22"
 blake3 = "1.5"
+bytes = "1.7"
+clap = { version = "4.5", features = ["derive"] }
+dirs = "5.0"
+fs2 = "0.4"
+futures-util = "0.3"
+hex = "0.4"
+hyper = { version = "1.5", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
+local-ip-address = "0.6"
+mdns-sd = "0.11"
+rand = "0.8"
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
+socket2 = "0.5"
+tempfile = "3.13"
 thiserror = "2.0"
+tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-util = { version = "0.7", features = ["io", "rt"] }
+tower = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.11", features = ["v4", "serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

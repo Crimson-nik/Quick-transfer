@@ -17,10 +17,10 @@ pub use constants::{
     UDP_DISCOVERY_PORT,
 };
 pub use dto::{
-    CancelRequest, Capability, ChunkAck, ClipboardKind, ClipboardPayload, CommitRequest,
-    CommitResponse, ConflictPolicy, DeviceInfo, ErrorResponse, FileInitDecision, FileInitStatus,
-    HealthResponse, PairRequest, PairResponse, Platform, QrPairingPayload, TransferFileRequest,
-    TransferInitRequest, TransferInitResponse,
+    CancelRequest, Capability, ChatMessageAck, ChatMessageKind, ChatMessageRequest, ChunkAck,
+    ClipboardKind, ClipboardPayload, CommitRequest, CommitResponse, ConflictPolicy, DeviceInfo,
+    ErrorResponse, FileInitDecision, FileInitStatus, HealthResponse, PairRequest, PairResponse,
+    Platform, QrPairingPayload, TransferFileRequest, TransferInitRequest, TransferInitResponse,
 };
 pub use sanitize::{
     resolve_conflict_path, sanitize_filename, sanitize_relative_path, SanitizeError,

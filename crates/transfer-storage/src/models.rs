@@ -1,7 +1,7 @@
 //! Domain models persisted by `transfer-storage`.
 
 use serde::{Deserialize, Serialize};
-use transfer_protocol::{ClipboardKind, ConflictPolicy, Platform};
+use transfer_protocol::{ChatMessageKind, ClipboardKind, ConflictPolicy, Platform};
 
 /// Local device identity and TLS certificate material.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,4 +150,101 @@ pub struct ClipboardEntry {
     pub text_body: Option<String>,
     pub payload_path: Option<String>,
     pub created_at: u64,
+}
+
+/// Delivery state of a chat message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageDeliveryStatus {
+    Queued,
+    Sending,
+    Delivered,
+    Failed,
+}
+
+impl MessageDeliveryStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Sending => "sending",
+            Self::Delivered => "delivered",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_wire(s: &str) -> Self {
+        match s {
+            "queued" => Self::Queued,
+            "sending" => Self::Sending,
+            "failed" => Self::Failed,
+            _ => Self::Delivered,
+        }
+    }
+}
+
+/// A message or file attachment bubble inside a device-to-device chat thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub msg_id: String,
+    pub peer_id: String,
+    pub peer_name: String,
+    pub direction: TransferDirection,
+    pub kind: ChatMessageKind,
+    pub body: String,
+    pub job_id: Option<String>,
+    pub original_filename: Option<String>,
+    pub mime_type: Option<String>,
+    pub total_bytes: Option<u64>,
+    pub file_blake3: Option<String>,
+    pub vault_path: Option<String>,
+    pub delivery_status: MessageDeliveryStatus,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+/// How a file was exported via "Save As".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportMode {
+    Copy,
+    Move,
+}
+
+impl ExportMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::Move => "move",
+        }
+    }
+
+    pub fn from_wire(s: &str) -> Self {
+        match s {
+            "move" => Self::Move,
+            _ => Self::Copy,
+        }
+    }
+}
+
+/// Recorded "Save As" export destination so files remain accessible from chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileExport {
+    pub id: i64,
+    pub msg_id: String,
+    pub job_id: Option<String>,
+    pub exported_path: String,
+    pub export_mode: ExportMode,
+    pub exported_at: u64,
+}
+
+/// Summary of a device-to-device chat thread (for thread list UI / CLI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatThreadSummary {
+    pub peer_id: String,
+    pub peer_name: String,
+    pub last_message_kind: ChatMessageKind,
+    pub last_message_preview: String,
+    pub last_message_at: u64,
+    pub message_count: u64,
+    pub vault_bytes: u64,
 }

@@ -46,6 +46,8 @@ pub enum Capability {
     DeltaSkip,
     BundleStream,
     Clipboard,
+    ChatMessages,
+    VaultStorage,
     LocalSendV2Compat,
 }
 
@@ -366,6 +368,77 @@ pub struct ClipboardPayload {
     pub mime_type: Option<String>,
     #[serde(default)]
     pub auto_open_url: bool,
+}
+
+/// Kind of entry in a device-to-device chat thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatMessageKind {
+    Text,
+    Url,
+    Image,
+    Video,
+    File,
+    System,
+}
+
+impl ChatMessageKind {
+    /// Returns the lowercase wire string for persistence.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Url => "url",
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::File => "file",
+            Self::System => "system",
+        }
+    }
+
+    /// Parses a stored chat message kind string.
+    pub fn from_wire(s: &str) -> Self {
+        match s.to_ascii_lowercase().as_str() {
+            "url" => Self::Url,
+            "image" => Self::Image,
+            "video" => Self::Video,
+            "file" => Self::File,
+            "system" => Self::System,
+            _ => Self::Text,
+        }
+    }
+
+    /// Classifies a file into `Image`, `Video`, or `File` based on filename extension.
+    pub fn from_filename(filename: &str) -> Self {
+        let lower = filename.to_ascii_lowercase();
+        if let Some((_, ext)) = lower.rsplit_once('.') {
+            match ext {
+                "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "avif"
+                | "svg" => return Self::Image,
+                "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "3gp" => return Self::Video,
+                _ => {}
+            }
+        }
+        Self::File
+    }
+}
+
+/// Payload for `POST /v1/chat/message` (idempotent by `msg_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessageRequest {
+    pub msg_id: String,
+    pub sender_device_id: String,
+    pub sender_name: String,
+    pub kind: ChatMessageKind,
+    pub body: String,
+    pub sent_at: u64,
+}
+
+/// Acknowledgement returned by `POST /v1/chat/message`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessageAck {
+    pub msg_id: String,
+    pub received_at: u64,
+    pub duplicate: bool,
 }
 
 #[cfg(test)]

@@ -8,7 +8,8 @@ pub mod models;
 
 pub use error::StorageError;
 pub use models::{
-    ClipboardEntry, JobStatus, LocalIdentity, TransferDirection, TransferJob, TrustedPeer,
+    ChatMessage, ChatThreadSummary, ClipboardEntry, ExportMode, FileExport, JobStatus,
+    LocalIdentity, MessageDeliveryStatus, TransferDirection, TransferJob, TrustedPeer,
     VerifiedChunk,
 };
 
@@ -16,10 +17,13 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::collections::HashSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-use transfer_protocol::{chunk_count, ChunkBitmap, ClipboardKind, ConflictPolicy, Platform};
+use transfer_protocol::{
+    chunk_count, ChatMessageKind, ChunkBitmap, ClipboardKind, ConflictPolicy, Platform,
+};
 
 const SCHEMA_V1: &str = include_str!("schema.sql");
-const CURRENT_SCHEMA_VERSION: i64 = 1;
+const SCHEMA_V2: &str = include_str!("schema_v2.sql");
+const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 /// Returns current UNIX epoch time in seconds.
 pub fn now_unix_secs() -> u64 {
@@ -94,12 +98,25 @@ impl Storage {
                 }
             })?;
 
-        if current_version < CURRENT_SCHEMA_VERSION {
+        if current_version < 1 {
             let tx = self.conn.unchecked_transaction()?;
             tx.execute_batch(SCHEMA_V1)?;
             tx.execute(
+                "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (1, ?1)",
+                params![u64_to_i64(now_unix_secs(), "applied_at")?],
+            )?;
+            tx.commit()?;
+        }
+
+        if current_version < CURRENT_SCHEMA_VERSION {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(SCHEMA_V2)?;
+            tx.execute(
                 "INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?1, ?2)",
-                params![CURRENT_SCHEMA_VERSION, u64_to_i64(now_unix_secs(), "applied_at")?],
+                params![
+                    CURRENT_SCHEMA_VERSION,
+                    u64_to_i64(now_unix_secs(), "applied_at")?
+                ],
             )?;
             tx.commit()?;
         }
@@ -686,6 +703,333 @@ impl Storage {
     }
 
     // -------------------------------------------------------------------------
+    // Chat Threads, Vault Paths & Smart Save-As Exports
+    // -------------------------------------------------------------------------
+
+    /// Inserts or ignores a chat message (idempotent by `msg_id`).
+    /// Returns `true` if a new row was inserted, `false` if duplicate.
+    pub fn insert_chat_message(&self, msg: &ChatMessage) -> Result<bool, StorageError> {
+        let total_bytes = msg
+            .total_bytes
+            .map(|b| u64_to_i64(b, "total_bytes"))
+            .transpose()?;
+        let inserted = self.conn.execute(
+            r#"
+            INSERT OR IGNORE INTO chat_messages (
+                msg_id, peer_id, peer_name, direction, kind, body, job_id,
+                original_filename, mime_type, total_bytes, file_blake3,
+                vault_path, delivery_status, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            "#,
+            params![
+                msg.msg_id,
+                msg.peer_id,
+                msg.peer_name,
+                msg.direction.as_str(),
+                msg.kind.as_str(),
+                msg.body,
+                msg.job_id,
+                msg.original_filename,
+                msg.mime_type,
+                total_bytes,
+                msg.file_blake3,
+                msg.vault_path,
+                msg.delivery_status.as_str(),
+                u64_to_i64(msg.created_at, "created_at")?,
+                u64_to_i64(msg.updated_at, "updated_at")?,
+            ],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    fn map_chat_message(row: &Row<'_>) -> rusqlite::Result<ChatMessage> {
+        let dir_str: String = row.get(3)?;
+        let kind_str: String = row.get(4)?;
+        let total_bytes: Option<i64> = row.get(9)?;
+        let status_str: String = row.get(12)?;
+        let created_at: i64 = row.get(13)?;
+        let updated_at: i64 = row.get(14)?;
+        Ok(ChatMessage {
+            msg_id: row.get(0)?,
+            peer_id: row.get(1)?,
+            peer_name: row.get(2)?,
+            direction: TransferDirection::from_wire(&dir_str),
+            kind: ChatMessageKind::from_wire(&kind_str),
+            body: row.get(5)?,
+            job_id: row.get(6)?,
+            original_filename: row.get(7)?,
+            mime_type: row.get(8)?,
+            total_bytes: total_bytes.map(|v| v.max(0) as u64),
+            file_blake3: row.get(10)?,
+            vault_path: row.get(11)?,
+            delivery_status: MessageDeliveryStatus::from_wire(&status_str),
+            created_at: created_at.max(0) as u64,
+            updated_at: updated_at.max(0) as u64,
+        })
+    }
+
+    /// Loads a single chat message by `msg_id`.
+    pub fn get_chat_message(&self, msg_id: &str) -> Result<Option<ChatMessage>, StorageError> {
+        self.conn
+            .query_row(
+                r#"
+                SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
+                       original_filename, mime_type, total_bytes, file_blake3,
+                       vault_path, delivery_status, created_at, updated_at
+                FROM chat_messages WHERE msg_id = ?1
+                "#,
+                params![msg_id],
+                Self::map_chat_message,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Finds a chat message linked to a transfer job ID.
+    pub fn get_chat_message_by_job(&self, job_id: &str) -> Result<Option<ChatMessage>, StorageError> {
+        self.conn
+            .query_row(
+                r#"
+                SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
+                       original_filename, mime_type, total_bytes, file_blake3,
+                       vault_path, delivery_status, created_at, updated_at
+                FROM chat_messages WHERE job_id = ?1
+                ORDER BY created_at DESC LIMIT 1
+                "#,
+                params![job_id],
+                Self::map_chat_message,
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Lists messages in a peer's chat thread chronologically (oldest → newest of the latest `limit`).
+    pub fn list_chat_messages(
+        &self,
+        peer_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ChatMessage>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
+                   original_filename, mime_type, total_bytes, file_blake3,
+                   vault_path, delivery_status, created_at, updated_at
+            FROM (
+                SELECT * FROM chat_messages
+                WHERE peer_id = ?1
+                ORDER BY created_at DESC, msg_id DESC
+                LIMIT ?2
+            )
+            ORDER BY created_at ASC, msg_id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![peer_id, limit as i64], Self::map_chat_message)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Lists queued outbound chat messages waiting for a peer to reconnect.
+    pub fn list_queued_messages(&self, peer_id: &str) -> Result<Vec<ChatMessage>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT msg_id, peer_id, peer_name, direction, kind, body, job_id,
+                   original_filename, mime_type, total_bytes, file_blake3,
+                   vault_path, delivery_status, created_at, updated_at
+            FROM chat_messages
+            WHERE peer_id = ?1 AND direction = 'send' AND delivery_status = 'queued'
+            ORDER BY created_at ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![peer_id], Self::map_chat_message)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Updates a chat message's delivery status.
+    pub fn update_chat_delivery_status(
+        &self,
+        msg_id: &str,
+        status: MessageDeliveryStatus,
+    ) -> Result<(), StorageError> {
+        let changed = self.conn.execute(
+            "UPDATE chat_messages SET delivery_status = ?1, updated_at = ?2 WHERE msg_id = ?3",
+            params![status.as_str(), u64_to_i64(now_unix_secs(), "updated_at")?, msg_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("chat message '{msg_id}'")));
+        }
+        Ok(())
+    }
+
+    /// Updates the immutable vault path and verified digest once a file finishes receiving.
+    pub fn update_chat_attachment_ready(
+        &self,
+        job_id: &str,
+        vault_path: Option<&str>,
+        file_blake3: &str,
+        total_bytes: u64,
+    ) -> Result<(), StorageError> {
+        self.conn.execute(
+            r#"
+            UPDATE chat_messages
+            SET vault_path = ?1,
+                file_blake3 = ?2,
+                total_bytes = ?3,
+                delivery_status = 'delivered',
+                updated_at = ?4
+            WHERE job_id = ?5
+            "#,
+            params![
+                vault_path,
+                file_blake3,
+                u64_to_i64(total_bytes, "total_bytes")?,
+                u64_to_i64(now_unix_secs(), "updated_at")?,
+                job_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Clears `vault_path` after a user moves a file out or frees vault space (export remains accessible).
+    pub fn clear_chat_vault_path(&self, msg_id: &str) -> Result<(), StorageError> {
+        let changed = self.conn.execute(
+            "UPDATE chat_messages SET vault_path = NULL, updated_at = ?1 WHERE msg_id = ?2",
+            params![u64_to_i64(now_unix_secs(), "updated_at")?, msg_id],
+        )?;
+        if changed == 0 {
+            return Err(StorageError::NotFound(format!("chat message '{msg_id}'")));
+        }
+        Ok(())
+    }
+
+    /// Records a "Save As" export destination for a chat attachment.
+    pub fn record_file_export(
+        &self,
+        msg_id: &str,
+        job_id: Option<&str>,
+        exported_path: &str,
+        mode: ExportMode,
+    ) -> Result<i64, StorageError> {
+        self.conn.execute(
+            r#"
+            INSERT INTO file_exports (msg_id, job_id, exported_path, export_mode, exported_at)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            "#,
+            params![
+                msg_id,
+                job_id,
+                exported_path,
+                mode.as_str(),
+                u64_to_i64(now_unix_secs(), "exported_at")?,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Lists all recorded "Save As" export paths for a chat message (newest first).
+    pub fn list_file_exports(&self, msg_id: &str) -> Result<Vec<FileExport>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT id, msg_id, job_id, exported_path, export_mode, exported_at
+            FROM file_exports
+            WHERE msg_id = ?1
+            ORDER BY exported_at DESC, id DESC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![msg_id], |row| {
+            let mode_str: String = row.get(4)?;
+            let exported_at: i64 = row.get(5)?;
+            Ok(FileExport {
+                id: row.get(0)?,
+                msg_id: row.get(1)?,
+                job_id: row.get(2)?,
+                exported_path: row.get(3)?,
+                export_mode: ExportMode::from_wire(&mode_str),
+                exported_at: exported_at.max(0) as u64,
+            })
+        })?;
+        let mut exports = Vec::new();
+        for row in rows {
+            exports.push(row?);
+        }
+        Ok(exports)
+    }
+
+    /// Resolves the best currently-existing path on disk for a chat message:
+    /// checks the Vault copy first, then falls back to the newest existing "Save As" export!
+    pub fn resolve_accessible_path(&self, msg_id: &str) -> Result<Option<String>, StorageError> {
+        let Some(msg) = self.get_chat_message(msg_id)? else {
+            return Ok(None);
+        };
+        if let Some(vp) = &msg.vault_path {
+            if Path::new(vp).exists() {
+                return Ok(Some(vp.clone()));
+            }
+        }
+        for exp in self.list_file_exports(msg_id)? {
+            if Path::new(&exp.exported_path).exists() {
+                return Ok(Some(exp.exported_path));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Lists chat thread summaries ordered by most recent message.
+    pub fn list_chat_threads(&self) -> Result<Vec<ChatThreadSummary>, StorageError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT
+                m.peer_id,
+                m.peer_name,
+                m.kind,
+                m.body,
+                m.created_at,
+                stats.msg_count,
+                stats.vault_bytes
+            FROM chat_messages m
+            INNER JOIN (
+                SELECT
+                    peer_id,
+                    MAX(created_at) AS max_ts,
+                    COUNT(*) AS msg_count,
+                    COALESCE(SUM(CASE WHEN vault_path IS NOT NULL THEN COALESCE(total_bytes, 0) ELSE 0 END), 0) AS vault_bytes
+                FROM chat_messages
+                GROUP BY peer_id
+            ) stats ON m.peer_id = stats.peer_id AND m.created_at = stats.max_ts
+            GROUP BY m.peer_id
+            ORDER BY m.created_at DESC
+            "#,
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let kind_str: String = row.get(2)?;
+            let body: String = row.get(3)?;
+            let created_at: i64 = row.get(4)?;
+            let msg_count: i64 = row.get(5)?;
+            let vault_bytes: i64 = row.get(6)?;
+            Ok(ChatThreadSummary {
+                peer_id: row.get(0)?,
+                peer_name: row.get(1)?,
+                last_message_kind: ChatMessageKind::from_wire(&kind_str),
+                last_message_preview: body.chars().take(80).collect(),
+                last_message_at: created_at.max(0) as u64,
+                message_count: msg_count.max(0) as u64,
+                vault_bytes: vault_bytes.max(0) as u64,
+            })
+        })?;
+        let mut threads = Vec::new();
+        for row in rows {
+            threads.push(row?);
+        }
+        Ok(threads)
+    }
+
+    // -------------------------------------------------------------------------
     // Settings
     // -------------------------------------------------------------------------
 
@@ -719,7 +1063,7 @@ mod tests {
     #[test]
     fn migrations_are_idempotent_and_identity_persists() {
         let storage = Storage::open_in_memory().unwrap();
-        assert_eq!(storage.schema_version().unwrap(), 1);
+        assert_eq!(storage.schema_version().unwrap(), 2);
 
         let id = LocalIdentity {
             device_id: "local-1".into(),
@@ -842,5 +1186,76 @@ mod tests {
 
         storage.set_setting("theme", "dark").unwrap();
         assert_eq!(storage.get_setting("theme").unwrap().as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn chat_messages_threads_and_export_fallback_work() {
+        let storage = Storage::open_in_memory().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "qt_storage_export_test_{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, b"hello vault").unwrap();
+        let tmp_str = tmp.to_string_lossy().to_string();
+
+        let text_msg = ChatMessage {
+            msg_id: "m-1".into(),
+            peer_id: "pixel-1".into(),
+            peer_name: "Pixel 9".into(),
+            direction: TransferDirection::Send,
+            kind: ChatMessageKind::Text,
+            body: "Sending trip photo!".into(),
+            job_id: None,
+            original_filename: None,
+            mime_type: None,
+            total_bytes: None,
+            file_blake3: None,
+            vault_path: None,
+            delivery_status: MessageDeliveryStatus::Delivered,
+            created_at: 100,
+            updated_at: 100,
+        };
+        assert!(storage.insert_chat_message(&text_msg).unwrap());
+        assert!(!storage.insert_chat_message(&text_msg).unwrap()); // idempotent
+
+        let file_msg = ChatMessage {
+            msg_id: "m-2".into(),
+            peer_id: "pixel-1".into(),
+            peer_name: "Pixel 9".into(),
+            direction: TransferDirection::Recv,
+            kind: ChatMessageKind::Image,
+            body: "sunset.jpg".into(),
+            job_id: Some("job-99".into()),
+            original_filename: Some("sunset.jpg".into()),
+            mime_type: Some("image/jpeg".into()),
+            total_bytes: Some(2048),
+            file_blake3: Some("deadbeef".into()),
+            vault_path: Some("C:\\nonexistent_vault_path\\sunset.jpg".into()),
+            delivery_status: MessageDeliveryStatus::Delivered,
+            created_at: 110,
+            updated_at: 110,
+        };
+        assert!(storage.insert_chat_message(&file_msg).unwrap());
+        storage
+            .record_file_export("m-2", Some("job-99"), &tmp_str, ExportMode::Move)
+            .unwrap();
+        storage.clear_chat_vault_path("m-2").unwrap();
+
+        // Even after moving out of the Vault, chat resolves the exported path!
+        assert_eq!(
+            storage.resolve_accessible_path("m-2").unwrap().as_deref(),
+            Some(tmp_str.as_str())
+        );
+
+        let thread = storage.list_chat_messages("pixel-1", 50).unwrap();
+        assert_eq!(thread.len(), 2);
+        assert_eq!(thread[0].msg_id, "m-1");
+        assert_eq!(thread[1].msg_id, "m-2");
+
+        let summaries = storage.list_chat_threads().unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].message_count, 2);
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

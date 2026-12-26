@@ -1,0 +1,22 @@
+[package]
+name = "transfer-discovery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "LAN peer discovery (mDNS-SD, UDP multicast fallback, local interface enumeration, AP-isolation detection) for QuickTransfer."
+
+[lints]
+workspace = true
+
+[dependencies]
+local-ip-address.workspace = true
+mdns-sd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+transfer-protocol = { path = "../transfer-protocol" }

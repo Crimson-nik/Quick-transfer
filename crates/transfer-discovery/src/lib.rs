@@ -1,0 +1,447 @@
+//! LAN discovery via mDNS-SD with UDP multicast fallback, local interface
+//! enumeration, and AP-isolation hints for QuickTransfer.
+
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use serde::{Deserialize, Serialize};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use thiserror::Error;
+use tokio::net::UdpSocket;
+use tokio_util::sync::CancellationToken;
+use transfer_protocol::{Platform, MDNS_SERVICE_TYPE, PROTOCOL_VERSION, UDP_DISCOVERY_PORT};
+
+/// Multicast group used as fallback when mDNS is blocked or unavailable.
+pub const UDP_MULTICAST_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
+
+/// Default delay after which zero discovered peers triggers an AP-isolation warning.
+pub const AP_ISOLATION_HINT_SECS: u64 = 5;
+
+/// Errors returned by discovery operations.
+#[derive(Debug, Error)]
+pub enum DiscoveryError {
+    #[error("mDNS service error: {0}")]
+    Mdns(String),
+    #[error("UDP discovery socket error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("Invalid peer address '{0}'. Expected format IP:PORT (for example 192.168.1.42:53318).")]
+    InvalidAddress(String),
+}
+
+/// Local network interface discovered on this host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkInterfaceInfo {
+    pub name: String,
+    pub ip: IpAddr,
+    pub is_ipv4: bool,
+}
+
+/// Metadata advertised and received for a LAN peer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredPeer {
+    pub device_id: String,
+    pub display_name: String,
+    pub platform: Platform,
+    pub cert_sha256: String,
+    pub ip: IpAddr,
+    pub port: u16,
+    pub protocol_version: u16,
+    pub source: String,
+    pub last_seen_at: u64,
+}
+
+/// Compact UDP beacon JSON frame.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UdpBeacon {
+    magic: String,
+    device_id: String,
+    display_name: String,
+    platform: Platform,
+    cert_sha256: String,
+    port: u16,
+    protocol_version: u16,
+    announce: bool,
+}
+
+const BEACON_MAGIC: &str = "QT_DISCOVER_V1";
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Enumerates non-loopback local network interfaces, preferring IPv4 first.
+pub fn list_local_interfaces() -> Vec<NetworkInterfaceInfo> {
+    let Ok(ifaces) = local_ip_address::list_afinet_netifas() else {
+        return Vec::new();
+    };
+    let mut out: Vec<NetworkInterfaceInfo> = ifaces
+        .into_iter()
+        .filter(|(_, ip)| !ip.is_loopback() && !ip.is_unspecified())
+        .map(|(name, ip)| NetworkInterfaceInfo {
+            name,
+            is_ipv4: ip.is_ipv4(),
+            ip,
+        })
+        .collect();
+    out.sort_by_key(|i| (!i.is_ipv4, i.name.clone()));
+    out
+}
+
+/// Returns candidate LAN IPv4 addresses suitable for QR pairing payloads.
+pub fn list_lan_ipv4_strings() -> Vec<String> {
+    list_local_interfaces()
+        .into_iter()
+        .filter(|i| i.is_ipv4)
+        .map(|i| i.ip.to_string())
+        .collect()
+}
+
+/// Parses a manual `ip:port` string (defaulting port if omitted).
+pub fn parse_manual_addr(input: &str, default_port: u16) -> Result<SocketAddr, DiscoveryError> {
+    let trimmed = input.trim();
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return Ok(addr);
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, default_port));
+    }
+    Err(DiscoveryError::InvalidAddress(trimmed.to_owned()))
+}
+
+/// Tests whether a UDP multicast socket can bind and join the QuickTransfer group.
+pub fn probe_multicast_support() -> Result<(), DiscoveryError> {
+    let sock = build_multicast_socket(0)?;
+    drop(sock);
+    Ok(())
+}
+
+fn build_multicast_socket(port: u16) -> Result<Socket, DiscoveryError> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port);
+    socket.bind(&addr.into())?;
+    let _ = socket.join_multicast_v4(&UDP_MULTICAST_GROUP, &Ipv4Addr::UNSPECIFIED);
+    let _ = socket.set_multicast_loop_v4(true);
+    let _ = socket.set_broadcast(true);
+    socket.set_nonblocking(true)?;
+    Ok(socket)
+}
+
+/// Advertisement parameters for this local device.
+#[derive(Debug, Clone)]
+pub struct LocalAdvertisement {
+    pub device_id: String,
+    pub display_name: String,
+    pub platform: Platform,
+    pub cert_sha256: String,
+    pub port: u16,
+}
+
+/// Active LAN discovery service combining mDNS-SD and UDP multicast fallback.
+pub struct DiscoveryService {
+    local: LocalAdvertisement,
+    peers: Arc<Mutex<HashMap<String, DiscoveredPeer>>>,
+    mdns: Option<ServiceDaemon>,
+    service_fullname: Option<String>,
+    cancel: CancellationToken,
+}
+
+impl std::fmt::Debug for DiscoveryService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscoveryService")
+            .field("local", &self.local)
+            .field("service_fullname", &self.service_fullname)
+            .field("mdns_active", &self.mdns.is_some())
+            .finish()
+    }
+}
+
+impl DiscoveryService {
+    /// Creates and starts advertising & browsing on the LAN.
+    pub fn start(local: LocalAdvertisement, cancel: CancellationToken) -> Self {
+        let peers = Arc::new(Mutex::new(HashMap::new()));
+        let mut mdns_daemon = None;
+        let mut fullname = None;
+
+        match ServiceDaemon::new() {
+            Ok(daemon) => {
+                if let Ok(info) = build_mdns_service_info(&local) {
+                    fullname = Some(info.get_fullname().to_owned());
+                    if let Err(e) = daemon.register(info) {
+                        tracing::warn!("mDNS registration failed (UDP fallback active): {e}");
+                    }
+                }
+                if let Ok(receiver) = daemon.browse(MDNS_SERVICE_TYPE) {
+                    let peers_clone = Arc::clone(&peers);
+                    let local_id = local.device_id.clone();
+                    let token = cancel.clone();
+                    std::thread::spawn(move || {
+                        while !token.is_cancelled() {
+                            match receiver.recv_timeout(Duration::from_millis(400)) {
+                                Ok(ServiceEvent::ServiceResolved(info)) => {
+                                    let props = info.get_properties();
+                                    let Some(device_id) = props
+                                        .get("device_id")
+                                        .map(|v| v.val_str().to_owned())
+                                    else {
+                                        continue;
+                                    };
+                                    if device_id == local_id {
+                                        continue;
+                                    }
+                                    let display_name = props
+                                        .get("name")
+                                        .map(|v| v.val_str().to_owned())
+                                        .unwrap_or_else(|| info.get_hostname().to_owned());
+                                    let platform = props
+                                        .get("platform")
+                                        .map(|v| Platform::from_wire(v.val_str()))
+                                        .unwrap_or(Platform::Other);
+                                    let cert_sha256 = props
+                                        .get("fp")
+                                        .map(|v| v.val_str().to_owned())
+                                        .unwrap_or_default();
+                                    let port = info.get_port();
+                                    let Some(ip) = info
+                                        .get_addresses()
+                                        .iter()
+                                        .find(|a| a.is_ipv4())
+                                        .or_else(|| info.get_addresses().iter().next())
+                                        .copied()
+                                    else {
+                                        continue;
+                                    };
+                                    let peer = DiscoveredPeer {
+                                        device_id: device_id.clone(),
+                                        display_name,
+                                        platform,
+                                        cert_sha256,
+                                        ip,
+                                        port,
+                                        protocol_version: PROTOCOL_VERSION,
+                                        source: "mdns".into(),
+                                        last_seen_at: now_unix_secs(),
+                                    };
+                                    if let Ok(mut map) = peers_clone.lock() {
+                                        map.insert(device_id, peer);
+                                    }
+                                }
+                                Ok(ServiceEvent::ServiceRemoved(_, _)) => {}
+                                Ok(_) => {}
+                                Err(flume_err) => {
+                                    if format!("{flume_err:?}").contains("Disconnected") {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+                mdns_daemon = Some(daemon);
+            }
+            Err(e) => {
+                tracing::warn!("mDNS daemon unavailable (UDP fallback active): {e}");
+            }
+        }
+
+        // Start UDP multicast/broadcast fallback task inside Tokio runtime if available.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let peers_clone = Arc::clone(&peers);
+            let local_clone = local.clone();
+            let token = cancel.clone();
+            tokio::spawn(async move {
+                if let Err(e) = run_udp_discovery(local_clone, peers_clone, token).await {
+                    tracing::debug!("UDP multicast discovery exited: {e}");
+                }
+            });
+        }
+
+        Self {
+            local,
+            peers,
+            mdns: mdns_daemon,
+            service_fullname: fullname,
+            cancel,
+        }
+    }
+
+    /// Returns a snapshot of currently discovered peers (most recently seen first).
+    pub fn list_peers(&self) -> Vec<DiscoveredPeer> {
+        let Ok(map) = self.peers.lock() else {
+            return Vec::new();
+        };
+        let mut peers: Vec<_> = map.values().cloned().collect();
+        peers.sort_by_key(|a| std::cmp::Reverse(a.last_seen_at));
+        peers
+    }
+
+    /// Looks up a discovered peer by `device_id`.
+    pub fn find_peer(&self, device_id: &str) -> Option<DiscoveredPeer> {
+        self.peers.lock().ok()?.get(device_id).cloned()
+    }
+
+    /// Manually registers/refreshes a peer discovered via QR code or manual IP.
+    pub fn upsert_manual_peer(&self, peer: DiscoveredPeer) {
+        if peer.device_id == self.local.device_id {
+            return;
+        }
+        if let Ok(mut map) = self.peers.lock() {
+            map.insert(peer.device_id.clone(), peer);
+        }
+    }
+
+    /// Stops advertising and browsing gracefully.
+    pub fn shutdown(&mut self) {
+        self.cancel.cancel();
+        if let Some(daemon) = self.mdns.take() {
+            if let Some(fullname) = self.service_fullname.take() {
+                let _ = daemon.unregister(&fullname);
+            }
+            let _ = daemon.shutdown();
+        }
+    }
+}
+
+impl Drop for DiscoveryService {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn build_mdns_service_info(local: &LocalAdvertisement) -> Result<ServiceInfo, DiscoveryError> {
+    let instance_name = format!(
+        "{}-{}",
+        sanitize_instance(&local.display_name),
+        &local.device_id[..local.device_id.len().min(8)]
+    );
+    let host_name = format!("{instance_name}.local.");
+    let ips = list_lan_ipv4_strings();
+    let ip_str = ips.first().map(String::as_str).unwrap_or("127.0.0.1");
+
+    let mut properties = HashMap::new();
+    properties.insert("device_id".to_owned(), local.device_id.clone());
+    properties.insert("name".to_owned(), local.display_name.clone());
+    properties.insert("platform".to_owned(), local.platform.as_str().to_owned());
+    properties.insert("fp".to_owned(), local.cert_sha256.clone());
+    properties.insert("v".to_owned(), PROTOCOL_VERSION.to_string());
+
+    ServiceInfo::new(
+        MDNS_SERVICE_TYPE,
+        &instance_name,
+        &host_name,
+        ip_str,
+        local.port,
+        properties,
+    )
+    .map_err(|e| DiscoveryError::Mdns(e.to_string()))
+}
+
+fn sanitize_instance(name: &str) -> String {
+    let filtered: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == ' ')
+        .collect();
+    let trimmed = filtered.trim().replace(' ', "-");
+    if trimmed.is_empty() {
+        "QuickTransfer".to_owned()
+    } else {
+        trimmed.chars().take(24).collect()
+    }
+}
+
+async fn run_udp_discovery(
+    local: LocalAdvertisement,
+    peers: Arc<Mutex<HashMap<String, DiscoveredPeer>>>,
+    cancel: CancellationToken,
+) -> Result<(), DiscoveryError> {
+    let std_sock: std::net::UdpSocket = build_multicast_socket(UDP_DISCOVERY_PORT)?.into();
+    let socket = UdpSocket::from_std(std_sock)?;
+    let target = SocketAddrV4::new(UDP_MULTICAST_GROUP, UDP_DISCOVERY_PORT);
+
+    let send_beacon = |announce: bool| {
+        let beacon = UdpBeacon {
+            magic: BEACON_MAGIC.into(),
+            device_id: local.device_id.clone(),
+            display_name: local.display_name.clone(),
+            platform: local.platform,
+            cert_sha256: local.cert_sha256.clone(),
+            port: local.port,
+            protocol_version: PROTOCOL_VERSION,
+            announce,
+        };
+        serde_json::to_vec(&beacon).ok()
+    };
+
+    if let Some(payload) = send_beacon(true) {
+        let _ = socket.send_to(&payload, target).await;
+    }
+
+    let mut buf = vec![0u8; 4096];
+    let mut interval = tokio::time::interval(Duration::from_secs(3));
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = interval.tick() => {
+                if let Some(payload) = send_beacon(false) {
+                    let _ = socket.send_to(&payload, target).await;
+                }
+            }
+            res = socket.recv_from(&mut buf) => {
+                let Ok((n, src)) = res else { continue };
+                let Ok(beacon) = serde_json::from_slice::<UdpBeacon>(&buf[..n]) else { continue };
+                if beacon.magic != BEACON_MAGIC || beacon.device_id == local.device_id {
+                    continue;
+                }
+                let peer = DiscoveredPeer {
+                    device_id: beacon.device_id.clone(),
+                    display_name: beacon.display_name,
+                    platform: beacon.platform,
+                    cert_sha256: beacon.cert_sha256,
+                    ip: src.ip(),
+                    port: beacon.port,
+                    protocol_version: beacon.protocol_version,
+                    source: "udp".into(),
+                    last_seen_at: now_unix_secs(),
+                };
+                if let Ok(mut map) = peers.lock() {
+                    map.insert(beacon.device_id, peer);
+                }
+                if beacon.announce {
+                    if let Some(reply) = send_beacon(false) {
+                        let _ = socket.send_to(&reply, src).await;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_manual_addresses_with_and_without_port() {
+        assert_eq!(
+            parse_manual_addr("192.168.1.42:53318", 53318).unwrap(),
+            "192.168.1.42:53318".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            parse_manual_addr("192.168.1.42", 53318).unwrap(),
+            "192.168.1.42:53318".parse::<SocketAddr>().unwrap()
+        );
+        assert!(parse_manual_addr("not-an-ip", 53318).is_err());
+    }
+
+    #[test]
+    fn instance_name_sanitizes_spaces_and_unicode() {
+        assert_eq!(sanitize_instance("My Pixel 9 Pro 📱"), "My-Pixel-9-Pro");
+        assert_eq!(sanitize_instance("   "), "QuickTransfer");
+    }
+}

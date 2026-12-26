@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Also check [graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md) and [graphify-out/graph.json](graphify-out/graph.json) before broad code searches.
 
-**Last Updated**: 2026-12-26 (Phase 0 complete & verified)
-**Current Phase**: Phase 0 DONE → Next: Phase 1 (Core Engine + Discovery + CLI)
+**Last Updated**: 2026-12-26 (Phase 1 complete & verified)
+**Current Phase**: Phase 1 DONE → Next: Phase 2 (Subnet Probe, Small-File Bundling, Real-LAN Testing) & Phase 3 (Pure Rust `iced` Desktop App)
 
 ---
 
@@ -13,11 +13,32 @@
 | Decision | Choice | Notes |
 | --- | --- | --- |
 | Product / CLI Name | `QuickTransfer` / `quicktransfer` | Matches workspace folder |
-| Core Engine | Shared Rust workspace (`unsafe_code = "forbid"`) | Zero-cloud TLS 1.3 (`rustls` + `ring` + `rcgen`), `blake3`, bundled SQLite (`rusqlite`) |
-| Desktop UI Stack (Phase 3) | **Tauri v2** (React + TypeScript) | Selected because user wants rich animations & background effects later; Node `v24.14.0` ready |
+| Language & Core | **100% Pure Rust** workspace (`unsafe_code = "forbid"`) | Zero-cloud TLS 1.3 (`rustls` + `ring` + `rcgen`), `blake3`, bundled SQLite (`rusqlite`) |
+| Desktop UI Stack (Phase 3) | **Pure Rust (`iced` with `wgpu` backend)** | Zero WebView; supports 120 Hz spring animations, glass effects & custom background shaders |
 | Android UI Stack (Phases 4–5) | Native **Kotlin + Jetpack Compose** via UniFFI | Smooth 120 Hz file manager, Direct Share, Foreground Service |
+| Storage & Transfer Model | **Dedicated Vault + Chat-First Threads + Smart Save As** | Every paired device has a chat thread for text, URLs, & file attachments. Received files land atomically inside `<vault>/media/<peer>/<YM>/`. "Save As" supports **Copy** (default, keeps Vault copy) & **Move** (saves disk space, records export path so chat STILL opens it!). |
 | Knowledge Graph | **graphify** (`graphify-out/`) | Must be kept updated as milestones progress |
 | Continuity Log | This file (`PROJECT_STATE.md`) | Updated after every milestone with exact test results & next tasks |
+
+---
+
+## Dedicated Vault & Chat Workflow
+
+```text
+<vault_root>/
+├── vault.db                  # SQLite WAL (Schema V2: identity, peers, jobs, chunks, chat_messages, file_exports, clipboard_history, settings)
+├── staging/                  # Crash-safe <job_id>.part files (pre-allocated, swept after 7d if orphaned)
+├── media/<peer_id>/<YYYY-MM>/# Immutable verified files (<msg_short>__<sanitized_name>)
+└── thumbnails/               # Reserved for fast chat image/video preview cache (Phase 3/5)
+```
+
+- **Send a text/URL**: Encrypted `POST /v1/chat/message` (idempotent by `msg_id`). If peer is offline, stored locally as `delivery_status = 'queued'` and auto-delivered on reconnect via `flush_queued_messages`.
+- **Send a file**: Creates BOTH a `transfer_jobs` row (chunked resume) and a `chat_messages` attachment bubble (`image` | `video` | `file`).
+- **Interrupt & resume**: Receiver persists every verified chunk hash in `transfer_chunks`. On reconnect (even after full process restart!), `/v1/transfer/init` returns the compact base64 `ChunkBitmap` so verified bytes are skipped completely.
+- **Smart "Save As"**:
+  - `ExportMode::Copy` — Copies from Vault to user's chosen destination, keeps Vault copy safe, logs row in `file_exports`.
+  - `ExportMode::Move` — Moves file (rename or copy+BLAKE3 verify+delete across drives), clears `chat_messages.vault_path`, logs row in `file_exports`.
+  - `storage.resolve_accessible_path(msg_id)` checks `vault_path` first, then newest existing `file_exports` entry — so clicking a file in chat ALWAYS opens it!
 
 ---
 
@@ -31,28 +52,25 @@
 - **Not yet on PATH**: `java` / JDK 17, Android SDK/NDK, `cargo-ndk` (needed starting Phase 4)
 - **Rust 1.100 Lint Note**: `cargo::unused_workspace_dependencies` and `cargo::unused_workspace_package_fields` warn by default — only add workspace deps/fields once a crate uses them.
 - **Sandbox Note**: `crates.io` HTTPS requires `BypassSandbox: true` only for `cargo fetch` (then `cargo test --offline` / `cargo clippy --offline` run cleanly inside the sandbox).
+- **Proxy Note**: Always keep `.no_proxy()` on `reqwest::Client::builder()` so corporate/system proxies never intercept LAN/loopback transfers.
 
 ---
 
-## Source Blueprint & Key Files
+## Implemented Crates (5 Total)
 
-- [LAN File Transfer & Android File Manager — Master Blueprint.pdf](LAN%20File%20Transfer%20%E2%80%94%20Master%20Blueprint.pdf) — Original 8-page product & architecture spec
-- [Cargo.toml](Cargo.toml) — Workspace root (`resolver = "2"`, strict lints: `unsafe_code = "forbid"`, `clippy::all = "warn"`)
-- [.gitignore](.gitignore) — Ignores `target/`, `*.part`, `.transfer_tmp/`, `*.db*`, `*.pem`, ephemeral graphify sidecars (keeps `graph.json`, `GRAPH_REPORT.md`, `graph.html`)
-
-### Crates Implemented So Far
-
-#### 1. `crates/transfer-protocol`
-- `src/constants.rs` — `APP_NAME`, `CLI_NAME`, `PROTOCOL_VERSION = 1`, `DEFAULT_PORT = 53318`, `UDP_DISCOVERY_PORT = 53317`, `MDNS_SERVICE_TYPE = "_quicktransfer._tcp.local."`, `TRANSFER_TMP_DIR = ".transfer_tmp"`, `STALE_PART_MAX_AGE_SECS = 7d`, `DISK_SPACE_SAFETY_MARGIN_BYTES = 64 MiB`, pairing PIN TTL/max attempts, HTTP header constants.
-- `src/dto.rs` — `Platform`, `Capability`, `DeviceInfo`, `HealthResponse`, `ErrorResponse`, `PairRequest`, `PairResponse`, `QrPairingPayload` (JSON + `quicktransfer://pair?data=...` URI encode/parse), `ConflictPolicy`, `TransferFileRequest`, `TransferInitRequest`, `FileInitStatus`, `FileInitDecision`, `TransferInitResponse`, `ChunkAck`, `CommitRequest`, `CommitResponse`, `CancelRequest`, `ClipboardKind`, `ClipboardPayload`.
-- `src/chunking.rs` — `adaptive_chunk_size` (1/4/8/16 MiB), `chunk_count` (0-byte safe), `chunk_range` (`u64` safe for `> 4 GiB`), `compute_resume_key` (BLAKE3 over sender+path+size+header hash), `ChunkBitmap` (compact base64 encode/decode, missing indices, `bytes_completed`).
-- `src/sanitize.rs` — `sanitize_filename`, `sanitize_relative_path` (blocks `..`, absolute paths, UNC, drive letters, null bytes; prefixes Windows reserved names `CON`/`PRN`/`AUX`/`NUL`/`COM1–9`/`LPT1–9`; strips trailing dots/spaces; preserves Unicode/emoji), `resolve_conflict_path` (handles `.tar.gz` and dotfiles).
-
-#### 2. `crates/transfer-storage`
-- `src/schema.sql` — Versioned SQLite V1 schema: `schema_version`, `identity`, `trusted_peers`, `transfer_jobs` (with `batch_id`, `resume_key`, `header_blake3`, `bytes_verified`, `local_path`, `conflict_policy`, `waiting_network`/`skipped`/`cancelled` states), `transfer_chunks` (FK cascade), `clipboard_history`, `settings`.
-- `src/models.rs` — `LocalIdentity`, `TrustedPeer`, `TransferDirection`, `JobStatus`, `TransferJob`, `VerifiedChunk`, `ClipboardEntry`.
-- `src/error.rs` — `StorageError`.
-- `src/lib.rs` — `Storage::open` / `open_in_memory`, WAL mode, foreign keys, idempotent migrations, full CRUD for identity, peers (with fingerprint lookup, auto-accept, per-peer save dir), resumable jobs (`find_resumable_job`, `active_resumable_job_ids`, `mark_job_done`), chunk bitmap persistence (`record_verified_chunk`, `load_chunk_bitmap`, `has_verified_chunk`), clipboard history, settings.
+1. **`crates/transfer-protocol`** — Constants, headers, `/v1/*` DTOs (including `ChatMessageRequest`/`Ack`, `ChatMessageKind`, `Capability::ChatMessages`, `Capability::VaultStorage`), `QrPairingPayload` (JSON + `quicktransfer://pair?data=...`), adaptive chunking (1/4/8/16 MiB), `u64`-safe `ChunkBitmap`, `compute_resume_key`, cross-platform `sanitize_relative_path` (blocks `..`, UNC, drive prefixes, null bytes; prefixes `CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`; preserves Unicode/emoji), `resolve_conflict_path`.
+2. **`crates/transfer-storage`** — Bundled SQLite WAL with idempotent **V1 → V2 migration**: `identity`, `trusted_peers`, `transfer_jobs`, `transfer_chunks` (FK cascade), `clipboard_history`, `settings`, **`chat_messages`**, **`file_exports`**. Helpers: `find_resumable_job`, `load_chunk_bitmap`, `active_resumable_job_ids`, `list_chat_threads`, `list_queued_messages`, `record_file_export`, `resolve_accessible_path`.
+3. **`crates/transfer-discovery`** — `mdns-sd` (`_quicktransfer._tcp.local.`), UDP multicast/broadcast fallback (`224.0.0.167:53317`), local IPv4/IPv6 enumeration, `parse_manual_addr`, `probe_multicast_support`.
+4. **`crates/transfer-core`** —
+   - `identity.rs`: ECDSA P-256 self-signed cert gen (`rcgen`), SHA-256 pinning (`rustls` + `ring` + custom `PinnedFingerprintVerifier` + `ObservedFingerprint`).
+   - `pairing.rs`: 6-digit single-use PIN manager (5-min TTL, 5-attempt lockout), QR payload builder.
+   - `vault.rs`: Dedicated `Vault` tree, atomic `.part` pre-allocation & commit, Smart Save As (`Copy`/`Move` with cross-device BLAKE3 verify), stale `.part` cleanup (>7d), `fs2` free-space pre-check, streaming header & full `blake3`, MIME helper.
+   - `server.rs`: `axum` + `hyper-util` + `tokio-rustls` TLS 1.3 server (`/v1/health`, `/v1/info`, `/v1/pair`, `/v1/transfer/init`, `/v1/transfer/:job_id/chunk`, `/v1/transfer/:job_id/commit`, `/v1/transfer/:job_id/cancel`, `/v1/chat/message`, `/v1/clipboard`) + `EngineEvent` broadcast channel.
+   - `client.rs`: Pinned `reqwest` TLS 1.3 client (`fetch_peer_info`, `pair_with_peer`, `send_chat_message` with offline queue, `flush_queued_messages`, `send_clipboard`, `send_file` with adaptive chunking, resume bitmap skip, retry, cancellation, bandwidth cap).
+   - `doctor.rs`: Live diagnostics report + copyable Windows/Linux firewall command + 4-tier fallback tips.
+   - `lib.rs`: `QuickTransferEngine` runtime facade.
+   - `tests/e2e_engine.rs`: Two-instance TLS 1.3 integration tests.
+5. **`crates/transfer-cli`** — `quicktransfer` binary: `recv`, `pair`, `send`, `msg`, `chat`, `save-as [--move]`, `clipboard`, `devices`, `status`, `vault`, `doctor`.
 
 ---
 
@@ -60,62 +78,48 @@
 
 | Date | Phase | Command | Result |
 | --- | --- | --- | --- |
-| 2026-12-26 | Phase 0 | `cargo fetch` | PASS (50 crates locked) |
-| 2026-12-26 | Phase 0 | `cargo test --offline --workspace` | PASS (`transfer-protocol`: 10/10, `transfer-storage`: 4/4) |
+| 2026-12-26 | Phase 0 | `cargo test --offline --workspace` | PASS (14/14) |
 | 2026-12-26 | Phase 0 | `cargo clippy --offline --workspace --all-targets -- -D warnings` | PASS (0 warnings) |
+| 2026-12-26 | Phase 1 | `cargo fetch` | PASS (220 packages locked) |
+| 2026-12-26 | Phase 1 | `cargo test --offline --workspace` | PASS (**20/20** — protocol 10, storage 5, discovery 2, core unit 1, core e2e 2) |
+| 2026-12-26 | Phase 1 | `cargo clippy --offline --workspace --all-targets -- -D warnings` | PASS (0 warnings) |
+| 2026-12-26 | Phase 1 | `quicktransfer.exe doctor` | PASS (4/4 checks `[PASS]`: interfaces, port 53318, multicast, Vault) |
+| 2026-12-26 | Phase 1 | `graphify` rebuild | PASS (**559 nodes, 1,357 edges, 17 communities**) |
 
----
-
-## Knowledge Graph (`graphify`)
-
-- **Status**: Initial graph built (`225` nodes, `427` edges) covering Rust AST (`transfer-protocol`, `transfer-storage`), SQLite schema tables, Master Blueprint PDF concepts, and `PROJECT_STATE.md`.
-- **Outputs**: `graphify-out/graph.json`, `graphify-out/GRAPH_REPORT.md`, `graphify-out/graph.html`.
-- **Rule**: After completing each phase/milestone, re-run graphify update so the graph stays synchronized with the codebase.
+### End-to-End Scenarios Verified in `tests/e2e_engine.rs`
+- Wrong PIN rejected; valid PIN succeeds; reused PIN rejected.
+- 5.25 MiB chunked transfer interrupted after 2 chunks → **full receiver engine shutdown & restart** → resumed transfer skips exact 2 MiB → final `blake3` matches.
+- File stored in dedicated Vault & linked to peer's chat thread.
+- Smart Save As `Copy` keeps Vault copy intact + exports copy.
+- Smart Save As `Move` moves file out of Vault, clears `vault_path`, and `resolve_accessible_path` STILL resolves the moved file from chat!
+- 0-byte file transfer & duplicate skip without re-sending bytes.
+- Chat text, URL classification, and trusted clipboard push.
+- Offline queued message auto-flushes on peer reconnect.
 
 ---
 
 ## Roadmap & Exact Next Steps
 
-### Phase 0 (Complete)
-- [x] Git init + `.gitignore`
-- [x] Cargo workspace + `transfer-protocol` + `transfer-storage`
-- [x] Pass `cargo test --offline --workspace` (`14/14` passed) and `cargo clippy --offline --workspace --all-targets -- -D warnings` (`0` warnings)
-- [x] Run initial `graphify` build on the project (`225` nodes, `427` edges)
+### Phase 2 — Multi-Tier Fallback, Small-File Bundling & Vault Polish (Next)
+- [ ] Add `POST /v1/transfer/{job_id}/bundle` uncompressed framed streaming for folders of hundreds of small files (`< 256 KB`).
+- [ ] Add subnet probe fallback (when mDNS & multicast are blocked) + AP-isolation detection (>5 s with 0 peers).
+- [ ] Add "Relocate missing export" + "Free Vault space for already-exported files" helpers in `Vault`.
+- [ ] Add `quicktransfer send-dir <peer> <folder>` and live `quicktransfer vault cleanup` commands.
+- [ ] Add unit/e2e tests for corrupted chunk rejection + retry, path traversal rejection on `/v1/transfer/init`, and untrusted peer rejection on `/v1/chat/message` & `/v1/clipboard`.
 
-### Phase 1 — High-Speed Resumable Engine + Discovery + CLI (Next)
-- [ ] Add `crates/transfer-discovery` (`mdns-sd` `_quicktransfer._tcp.local.`, UDP multicast/broadcast fallback, local IPv4/IPv6 enumeration, AP-isolation detection after 5 s with 0 peers, QR/manual address helpers).
-- [ ] Add `crates/transfer-core`:
-  - ECDSA P-256 self-signed cert generation (`rcgen`), SHA-256 fingerprint pinning (`rustls` + `ring`, custom verifier), persistent identity in SQLite.
-  - Pairing PIN manager (6-digit, 5-min TTL, 5-attempt lockout).
-  - `axum` HTTPS server (`/v1/health`, `/v1/info`, `/v1/pair`, `/v1/transfer/init`, `/v1/transfer/{job_id}/chunk`, `/v1/transfer/{job_id}/commit`, `/v1/transfer/{job_id}/cancel`, `/v1/clipboard`).
-  - `reqwest` HTTPS pinned streaming client with keep-alive reuse, adaptive chunking, `blake3` header + per-chunk + full-file verification, atomic `.part` staging with `set_len`, free disk-space pre-flight check, duplicate/delta skipping, conflict policies, pause/resume/cancel via `CancellationToken`, optional bandwidth cap, auto-reconnect backoff (`WaitingNetwork` → `Active`).
-  - Stale `.part` cleanup sweep (> 7 days, skipping active resumable job IDs).
-  - Network diagnostics (`Doctor`) report (interfaces, port bind, multicast probe, copyable Windows/Linux firewall commands).
-- [ ] Add `crates/transfer-cli` (`quicktransfer recv`, `send`, `pair`, `devices`, `status`, `clipboard`, `doctor`).
-- [ ] Integration tests spinning up two isolated peer instances:
-  - PIN pairing (valid, wrong, expired).
-  - Large file transfer with forced mid-transfer abort → restart → resume skips verified chunks → matching `blake3`.
-  - Corrupted chunk rejected & retried cleanly.
-  - Duplicate file skip.
-  - 0-byte, Unicode/emoji, Windows reserved name (`CON.txt`), path traversal blocked.
-  - Clipboard push (trusted vs untrusted).
-- [ ] Update `graphify` and `PROJECT_STATE.md`.
-
-### Phase 2 — Multi-Tier Fallback, Small-File Bundling & Diagnostics
-- [ ] Subnet probe fallback when multicast is blocked.
-- [ ] Uncompressed framed bundle stream for batches of small files (`< 256 KB`).
-- [ ] Real-world Hotspot / USB tethering / `adb reverse` guidance in `doctor`.
-
-### Phase 3 — Desktop Companion App (`crates/transfer-desktop`, Tauri v2 + React + TS)
-- [ ] Tray daemon, compact popover, main drag-and-drop + history window, live tabular-nums speed/ETA, QR pairing modal, auto-receive notifications, clipboard push, autostart, floating drop target, Explorer context menu hook.
-- [ ] Rich animations & background effects layer (planned polish).
+### Phase 3 — Pure Rust Desktop App (`crates/transfer-desktop`, `iced` + `wgpu`)
+- [ ] Chat-first split view: paired devices sidebar (online dots, unread/Vault size) + encrypted chat thread with inline image/file/video bubbles, live tabular-nums MB/s & ETA progress, pause/resume/cancel, **Open**, **Show in Folder**, **Save As (Copy / Move)** buttons!
+- [ ] Drag-and-drop overlay anywhere on the chat window.
+- [ ] System tray residency, autostart, native OS notifications, QR pairing modal, Network Diagnostics screen, Vault storage dashboard.
+- [ ] Rich animations & custom `wgpu` background effects (ambient gradients, smooth spring transitions, drop ripple!).
 
 ### Phase 4 — Android Bridge & Core (`crates/transfer-ffi` + `android/`)
 - [ ] Install JDK 17, Android SDK/NDK, `cargo-ndk`.
-- [ ] UniFFI bindings, Compose shell, Foreground Service, Wi-FiLock/WakeLock, Direct Share, Share Sheet receiver, Quick Settings tile, Doze/OEM battery prompt.
+- [ ] UniFFI bindings exposing `QuickTransferEngine`, chat threads, Vault, and Save As to Kotlin.
+- [ ] Jetpack Compose UI matching Desktop's chat-first model + Foreground Service + Wi-FiLock/WakeLock + Direct Share + Quick Settings tile.
 
 ### Phase 5 — Android Fast File Manager
-- [ ] `MANAGE_EXTERNAL_STORAGE` onboarding, MediaStore recent grid, breadcrumb browser, swipe multi-select, thumbnail cache, search, sort/filter, folder sizes, zip-on-the-fly.
+- [ ] `MANAGE_EXTERNAL_STORAGE` flow, MediaStore recent grid, breadcrumb browser, swipe multi-select, thumbnail cache, search, folder sizes, zip-on-the-fly.
 
 ### Phase 6 — Polish, LocalSend v2 Interop & Release
-- [ ] Optional `LocalSend v2` compatibility toggle, empty/error states audit, signed installers & APK, LAN benchmark report.
+- [ ] Optional `LocalSend v2` compatibility toggle, empty/error states audit, OEM battery optimization prompt, signed installers & APK, real-LAN throughput benchmark report.
