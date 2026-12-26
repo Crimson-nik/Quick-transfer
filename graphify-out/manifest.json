@@ -1,9 +1,9 @@
 {
   "Cargo.toml": {
-    "mtime": 1798250577.602948,
-    "seen": 1798251199.0716343,
-    "ast_hash": "c6a195acb62749b605fba2110247400f",
-    "semantic_hash": "c6a195acb62749b605fba2110247400f"
+    "mtime": 1798251928.5822828,
+    "seen": 1798252146.9847727,
+    "ast_hash": "8dd41185deaa4bdabe4ef0cdb2e4d6ba",
+    "semantic_hash": "8dd41185deaa4bdabe4ef0cdb2e4d6ba"
   },
   "crates/transfer-protocol/Cargo.toml": {
     "mtime": 1798248139.4384828,
@@ -72,10 +72,10 @@
     "semantic_hash": "520b0a122246c9dcedcca59397013173"
   },
   "PROJECT_STATE.md": {
-    "mtime": 1798250931.4269211,
-    "seen": 1798251199.0717566,
-    "ast_hash": "5ed9911206a5af13fb603bd2430842c8",
-    "semantic_hash": "5ed9911206a5af13fb603bd2430842c8"
+    "mtime": 1798252125.6928,
+    "seen": 1798252146.984919,
+    "ast_hash": "b15c7925c640b3872799b874243ec1e5",
+    "semantic_hash": "b15c7925c640b3872799b874243ec1e5"
   },
   "LAN File Transfer & Android File Manager \u2014 Master Blueprint.pdf": {
     "mtime": 1797925481.3608384,
@@ -144,10 +144,10 @@
     "semantic_hash": "f3dd0768c1f6322522d2aa619beb8b0b"
   },
   "crates/transfer-core/src/vault.rs": {
-    "mtime": 1798249822.9084508,
-    "seen": 1798250066.9693265,
-    "ast_hash": "4e38d84c004c8266a01c8401c3165aef",
-    "semantic_hash": "4e38d84c004c8266a01c8401c3165aef"
+    "mtime": 1798251737.0522542,
+    "seen": 1798252146.984843,
+    "ast_hash": "5e7c5a4bd399f5134514db9ad0888a1d",
+    "semantic_hash": "5e7c5a4bd399f5134514db9ad0888a1d"
   },
   "crates/transfer-core/tests/e2e_engine.rs": {
     "mtime": 1798249895.5095062,
@@ -192,10 +192,10 @@
     "semantic_hash": "1d92ea850680d087ea37118505331598"
   },
   "README.md": {
-    "mtime": 1798250930.4385371,
-    "seen": 1798251199.0717595,
-    "ast_hash": "66724132f25163624cc0bc4d00ad3111",
-    "semantic_hash": "66724132f25163624cc0bc4d00ad3111"
+    "mtime": 1798252126.0388887,
+    "seen": 1798252146.984922,
+    "ast_hash": "2f9ec0d17ba4c877ec561fbf813378a5",
+    "semantic_hash": "2f9ec0d17ba4c877ec561fbf813378a5"
   },
   "crates/transfer-desktop/Cargo.toml": {
     "mtime": 1798250577.9035778,
@@ -204,16 +204,16 @@
     "semantic_hash": "04b5f6faa98439ec3b8bf7770882845b"
   },
   "crates/transfer-desktop/src/ambient.rs": {
-    "mtime": 1798250834.8298535,
-    "seen": 1798251199.071697,
-    "ast_hash": "c709732e562072b47bb9fdd40be1c0b9",
-    "semantic_hash": "c709732e562072b47bb9fdd40be1c0b9"
+    "mtime": 1798251737.7797916,
+    "seen": 1798252146.984852,
+    "ast_hash": "3b4e9bde8cdd34c7d4c307c8887154f3",
+    "semantic_hash": "3b4e9bde8cdd34c7d4c307c8887154f3"
   },
   "crates/transfer-desktop/src/app.rs": {
-    "mtime": 1798250848.954903,
-    "seen": 1798251199.0716994,
-    "ast_hash": "2fa56ed20175db125c1e6b57949f2b2e",
-    "semantic_hash": "2fa56ed20175db125c1e6b57949f2b2e"
+    "mtime": 1798251844.69248,
+    "seen": 1798252146.9848545,
+    "ast_hash": "d2426048bafb6fb733799dfb898a9c77",
+    "semantic_hash": "d2426048bafb6fb733799dfb898a9c77"
   },
   "crates/transfer-desktop/src/main.rs": {
     "mtime": 1798250663.4512558,
@@ -228,9 +228,63 @@
     "semantic_hash": "340ae00ed55f5a4b533494fa578a5bea"
   },
   "crates/transfer-desktop/src/theme.rs": {
-    "mtime": 1798250612.3440218,
-    "seen": 1798251199.0717072,
-    "ast_hash": "e621b7cdfe75bace891e4866555897a4",
-    "semantic_hash": "e621b7cdfe75bace891e4866555897a4"
+    "mtime": 1798251845.0493765,
+    "seen": 1798252146.9848638,
+    "ast_hash": "438498709431f3bf645840897369701b",
+    "semantic_hash": "438498709431f3bf645840897369701b"
+  },
+  ".github/workflows/android-apk.yml": {
+    "mtime": 1798251913.8751738,
+    "seen": 1798252146.984746,
+    "ast_hash": "d5e07690642f7d65b727b536da889f0e",
+    "semantic_hash": "d5e07690642f7d65b727b536da889f0e"
+  },
+  "android/app/build.gradle.kts": {
+    "mtime": 1798251878.4694443,
+    "seen": 1798252146.9847777,
+    "ast_hash": "ef53e0340bfd047dc387b1ce967dd8cf",
+    "semantic_hash": "ef53e0340bfd047dc387b1ce967dd8cf"
+  },
+  "android/app/src/main/java/app/quicktransfer/MainActivity.kt": {
+    "mtime": 1798251913.5184686,
+    "seen": 1798252146.9847822,
+    "ast_hash": "787e3a40837fd4130d39f890443356c3",
+    "semantic_hash": "787e3a40837fd4130d39f890443356c3"
+  },
+  "android/app/src/main/java/app/quicktransfer/QuickTransferBridge.kt": {
+    "mtime": 1798251912.4302044,
+    "seen": 1798252146.984786,
+    "ast_hash": "ae1e237b7501f721f6bdedc639ad749e",
+    "semantic_hash": "ae1e237b7501f721f6bdedc639ad749e"
+  },
+  "android/app/src/main/java/app/quicktransfer/QuickTransferService.kt": {
+    "mtime": 1798251912.7678256,
+    "seen": 1798252146.9847946,
+    "ast_hash": "9d69f9abb9d6edae7db2a4f52923e43e",
+    "semantic_hash": "9d69f9abb9d6edae7db2a4f52923e43e"
+  },
+  "android/build.gradle.kts": {
+    "mtime": 1798251877.7569635,
+    "seen": 1798252146.9847972,
+    "ast_hash": "ce17ac6ec6373907a5dfb3948b6f6349",
+    "semantic_hash": "ce17ac6ec6373907a5dfb3948b6f6349"
+  },
+  "android/settings.gradle.kts": {
+    "mtime": 1798251877.4466631,
+    "seen": 1798252146.9848,
+    "ast_hash": "0801295a96bd192314827827cd0a4c36",
+    "semantic_hash": "0801295a96bd192314827827cd0a4c36"
+  },
+  "crates/transfer-ffi/Cargo.toml": {
+    "mtime": 1798251834.6920145,
+    "seen": 1798252146.9848728,
+    "ast_hash": "b0a8bd90c7549e3784c9e31d56cb05e4",
+    "semantic_hash": "b0a8bd90c7549e3784c9e31d56cb05e4"
+  },
+  "crates/transfer-ffi/src/lib.rs": {
+    "mtime": 1798251835.2609465,
+    "seen": 1798252146.9848754,
+    "ast_hash": "37782169c839956768613bec897708ce",
+    "semantic_hash": "37782169c839956768613bec897708ce"
   }
 }

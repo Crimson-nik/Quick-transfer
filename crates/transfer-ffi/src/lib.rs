@@ -1,0 +1,419 @@
+//! Android JNI bridge wrapping `QuickTransferEngine`.
+//!
+//! All methods return JSON envelopes (`{"ok": true, "data": ...}` or `{"ok": false, "error": "..."}`)
+//! so Kotlin/Jetpack Compose can interact cleanly without fragile generated binding skew.
+
+use jni::objects::{JClass, JString};
+use jni::sys::jstring;
+use jni::JNIEnv;
+use serde::Serialize;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use tokio::runtime::Runtime;
+use tokio_util::sync::CancellationToken;
+use transfer_core::{
+    pair_with_peer, send_file, EngineConfig, QuickTransferEngine, SendOptions,
+};
+use transfer_discovery::parse_manual_addr;
+use transfer_protocol::{ConflictPolicy, QrPairingPayload, DEFAULT_PORT};
+use transfer_storage::{ExportMode, TrustedPeer};
+
+static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+static ENGINE: OnceLock<std::sync::Mutex<Option<Arc<QuickTransferEngine>>>> = OnceLock::new();
+
+fn rt() -> &'static Runtime {
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("Tokio runtime init failed")
+    })
+}
+
+fn engine_slot() -> &'static std::sync::Mutex<Option<Arc<QuickTransferEngine>>> {
+    ENGINE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn get_engine() -> Result<Arc<QuickTransferEngine>, String> {
+    engine_slot()
+        .lock()
+        .map_err(|_| "Engine lock busy.".to_owned())?
+        .clone()
+        .ok_or_else(|| "Engine is not started yet.".to_owned())
+}
+
+#[derive(Serialize)]
+struct OkResp<T: Serialize> {
+    ok: bool,
+    data: T,
+}
+
+#[derive(Serialize)]
+struct ErrResp {
+    ok: bool,
+    error: String,
+}
+
+fn json_ok<T: Serialize>(data: T) -> String {
+    serde_json::to_string(&OkResp { ok: true, data })
+        .unwrap_or_else(|e| json_err(format!("JSON encode error: {e}")))
+}
+
+fn json_err(msg: impl Into<String>) -> String {
+    serde_json::to_string(&ErrResp {
+        ok: false,
+        error: msg.into(),
+    })
+    .unwrap_or_else(|_| r#"{"ok":false,"error":"serialization error"}"#.to_owned())
+}
+
+fn to_jstring(env: &mut JNIEnv, s: &str) -> jstring {
+    env.new_string(s)
+        .map(|js| js.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn get_str(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
+    env.get_string(s)
+        .map(Into::into)
+        .map_err(|e| format!("Invalid string argument: {e}"))
+}
+
+fn peer_addr(peer: &TrustedPeer) -> Result<SocketAddr, String> {
+    let ip = peer
+        .last_ip
+        .as_deref()
+        .ok_or_else(|| format!("No IP address known for '{}'.", peer.display_name))?;
+    let port = peer.last_port.unwrap_or(DEFAULT_PORT);
+    format!("{ip}:{port}")
+        .parse()
+        .map_err(|e| format!("Invalid saved peer address: {e}"))
+}
+
+fn find_peer(engine: &QuickTransferEngine, peer_id: &str) -> Result<TrustedPeer, String> {
+    let store = engine
+        .storage
+        .lock()
+        .map_err(|_| "Storage busy.".to_owned())?;
+    store
+        .get_peer(peer_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Peer '{peer_id}' not found."))
+}
+
+/// Starts (or returns running) `QuickTransferEngine` rooted at `vault_dir`.
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeStart(
+    mut env: JNIEnv,
+    _class: JClass,
+    display_name: JString,
+    vault_dir: JString,
+) -> jstring {
+    let name = match get_str(&mut env, &display_name) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let dir = match get_str(&mut env, &vault_dir) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+
+    let res = rt().block_on(async move {
+        if let Some(existing) = engine_slot().lock().ok().and_then(|g| g.clone()) {
+            return Ok::<_, String>(serde_json::json!({
+                "device_id": existing.identity.device_id,
+                "display_name": existing.identity.display_name,
+                "port": existing.bound_addr.port(),
+                "vault_root": existing.vault.root().to_string_lossy(),
+            }));
+        }
+        let engine = QuickTransferEngine::start(EngineConfig {
+            display_name: name,
+            vault_root: PathBuf::from(dir),
+            listen_port: DEFAULT_PORT,
+            default_auto_accept: true,
+            enable_discovery: true,
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let info = serde_json::json!({
+            "device_id": engine.identity.device_id,
+            "display_name": engine.identity.display_name,
+            "port": engine.bound_addr.port(),
+            "vault_root": engine.vault.root().to_string_lossy(),
+        });
+        if let Ok(mut slot) = engine_slot().lock() {
+            *slot = Some(Arc::new(engine));
+        }
+        Ok(info)
+    });
+
+    let out = match res {
+        Ok(v) => json_ok(v),
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeGetQr(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = match get_engine() {
+        Ok(engine) => {
+            let qr = engine.generate_pairing_qr();
+            let uri = qr.to_uri().unwrap_or_default();
+            json_ok(serde_json::json!({ "payload": qr, "uri": uri }))
+        }
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativePairManual(
+    mut env: JNIEnv,
+    _class: JClass,
+    addr_str: JString,
+    pin_str: JString,
+) -> jstring {
+    let addr_raw = match get_str(&mut env, &addr_str) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let pin = match get_str(&mut env, &pin_str) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let out = match get_engine() {
+        Ok(engine) => match parse_manual_addr(&addr_raw, DEFAULT_PORT) {
+            Ok(addr) => match rt().block_on(pair_with_peer(
+                &engine.identity,
+                &engine.storage,
+                addr,
+                &pin,
+                None,
+            )) {
+                Ok(peer) => json_ok(peer),
+                Err(e) => json_err(e.to_string()),
+            },
+            Err(e) => json_err(e.to_string()),
+        },
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativePairUri(
+    mut env: JNIEnv,
+    _class: JClass,
+    uri_str: JString,
+) -> jstring {
+    let uri = match get_str(&mut env, &uri_str) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let out = match (get_engine(), QrPairingPayload::parse(&uri)) {
+        (Ok(engine), Ok(payload)) => {
+            if let Some(ip) = payload.ip_list.first() {
+                match format!("{ip}:{}", payload.port).parse::<SocketAddr>() {
+                    Ok(addr) => match rt().block_on(pair_with_peer(
+                        &engine.identity,
+                        &engine.storage,
+                        addr,
+                        &payload.one_time_pin,
+                        Some(&payload.cert_sha256),
+                    )) {
+                        Ok(peer) => json_ok(peer),
+                        Err(e) => json_err(e.to_string()),
+                    },
+                    Err(e) => json_err(e.to_string()),
+                }
+            } else {
+                json_err("Pairing URI has no LAN IP address.")
+            }
+        }
+        (Err(e), _) => json_err(e),
+        (_, Err(e)) => json_err(e.to_string()),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeListPeers(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = match get_engine() {
+        Ok(engine) => match engine.trusted_peers() {
+            Ok(peers) => json_ok(peers),
+            Err(e) => json_err(e.to_string()),
+        },
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeListMessages(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id: JString,
+) -> jstring {
+    let pid = match get_str(&mut env, &peer_id) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let out = match get_engine() {
+        Ok(engine) => match engine.storage.lock() {
+            Ok(store) => match store.list_chat_messages(&pid, 200) {
+                Ok(msgs) => {
+                    let enriched: Vec<_> = msgs
+                        .into_iter()
+                        .map(|m| {
+                            let resolved = store.resolve_accessible_path(&m.msg_id).ok().flatten();
+                            serde_json::json!({
+                                "msg": m,
+                                "accessible_path": resolved,
+                            })
+                        })
+                        .collect();
+                    json_ok(enriched)
+                }
+                Err(e) => json_err(e.to_string()),
+            },
+            Err(_) => json_err("Storage busy."),
+        },
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id: JString,
+    text: JString,
+) -> jstring {
+    let pid = match get_str(&mut env, &peer_id) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let body = match get_str(&mut env, &text) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let out = match get_engine() {
+        Ok(engine) => match find_peer(&engine, &pid).and_then(|p| Ok((peer_addr(&p)?, p))) {
+            Ok((addr, peer)) => match rt().block_on(engine.send_message(&peer, addr, &body)) {
+                Ok(msg) => json_ok(msg),
+                Err(e) => json_err(e.to_string()),
+            },
+            Err(e) => json_err(e),
+        },
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id: JString,
+    file_path: JString,
+) -> jstring {
+    let pid = match get_str(&mut env, &peer_id) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let path_str = match get_str(&mut env, &file_path) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let out = match get_engine() {
+        Ok(engine) => match find_peer(&engine, &pid).and_then(|p| Ok((peer_addr(&p)?, p))) {
+            Ok((addr, peer)) => {
+                let p = PathBuf::from(&path_str);
+                match rt().block_on(send_file(
+                    &engine.identity,
+                    &engine.storage,
+                    &peer,
+                    addr,
+                    &p,
+                    None,
+                    SendOptions {
+                        conflict_policy: ConflictPolicy::AutoRename,
+                        ..Default::default()
+                    },
+                    CancellationToken::new(),
+                    |_| {},
+                )) {
+                    Ok(res) => json_ok(serde_json::json!({
+                        "job_id": res.job_id,
+                        "msg_id": res.msg_id,
+                        "rel_path": res.rel_path,
+                        "total_bytes": res.total_bytes,
+                        "resumed_bytes": res.resumed_bytes,
+                        "skipped_duplicate": res.skipped_duplicate,
+                    })),
+                    Err(e) => json_err(e.to_string()),
+                }
+            }
+            Err(e) => json_err(e),
+        },
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSaveAs(
+    mut env: JNIEnv,
+    _class: JClass,
+    msg_id: JString,
+    dest_path: JString,
+    move_out: jni::sys::jboolean,
+) -> jstring {
+    let mid = match get_str(&mut env, &msg_id) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let dest = match get_str(&mut env, &dest_path) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let mode = if move_out != 0 {
+        ExportMode::Move
+    } else {
+        ExportMode::Copy
+    };
+    let out = match get_engine() {
+        Ok(engine) => match engine.save_as(&mid, &PathBuf::from(&dest), mode) {
+            Ok(res) => json_ok(serde_json::json!({
+                "saved_path": res.saved_path.to_string_lossy(),
+                "vault_copy_retained": res.vault_copy_retained,
+            })),
+            Err(e) => json_err(e.to_string()),
+        },
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeDoctor(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let out = match get_engine() {
+        Ok(engine) => json_ok(engine.doctor()),
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}

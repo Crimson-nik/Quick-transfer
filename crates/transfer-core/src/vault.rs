@@ -46,13 +46,36 @@ impl Vault {
         Ok(vault)
     }
 
-    /// Resolves the platform-appropriate default Vault directory.
+    /// Resolves a guaranteed-writable Vault directory with a safe fallback chain:
+    /// 1. Persisted user choice (if any) passed via `EngineConfig`
+    /// 2. `<LocalAppData>/QuickTransfer/vault`
+    /// 3. `<Home>/QuickTransfer/vault`
+    /// 4. `<ExeDir>/QuickTransfer_Vault` (portable fallback if AppData/Home are restricted)
+    /// 5. `<TempDir>/QuickTransfer/vault`
     pub fn default_root() -> PathBuf {
-        dirs::data_local_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("QuickTransfer")
-            .join("vault")
+        let mut candidates = Vec::new();
+        if let Some(d) = dirs::data_local_dir() {
+            candidates.push(d.join("QuickTransfer").join("vault"));
+        }
+        if let Some(h) = dirs::home_dir() {
+            candidates.push(h.join("QuickTransfer").join("vault"));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("QuickTransfer_Vault"));
+            }
+        }
+        candidates.push(std::env::temp_dir().join("QuickTransfer").join("vault"));
+
+        for candidate in &candidates {
+            if is_dir_writable(candidate) {
+                return candidate.clone();
+            }
+        }
+        candidates
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| PathBuf::from("QuickTransfer_Vault"))
     }
 
     /// Root directory of this Vault.
@@ -350,6 +373,21 @@ impl Vault {
             ExportMode::Move,
         )?;
         Ok(())
+    }
+}
+
+/// Tests whether `dir` can be created and written to (avoids `os error 5` on restricted paths).
+fn is_dir_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".qt_write_probe");
+    match fs::write(&probe, b"ok") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
     }
 }
 

@@ -1,0 +1,52 @@
+package app.quicktransfer
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Thin Kotlin wrapper over the pure Rust `libtransfer_ffi.so` TLS 1.3 engine.
+ * Every call returns a JSON envelope: {"ok": true, "data": ...} or {"ok": false, "error": "..."}.
+ */
+object QuickTransferBridge {
+    init {
+        System.loadLibrary("transfer_ffi")
+    }
+
+    external fun nativeStart(displayName: String, vaultDir: String): String
+    external fun nativeGetQr(): String
+    external fun nativePairManual(addr: String, pin: String): String
+    external fun nativePairUri(uri: String): String
+    external fun nativeListPeers(): String
+    external fun nativeListMessages(peerId: String): String
+    external fun nativeSendMessage(peerId: String, text: String): String
+    external fun nativeSendFile(peerId: String, filePath: String): String
+    external fun nativeSaveAs(msgId: String, destPath: String, moveOut: Boolean): String
+    external fun nativeDoctor(): String
+
+    suspend fun start(displayName: String, vaultDir: String): String =
+        withContext(Dispatchers.IO) { nativeStart(displayName, vaultDir) }
+
+    suspend fun getQr(): String = withContext(Dispatchers.IO) { nativeGetQr() }
+
+    suspend fun pairManual(addr: String, pin: String): String =
+        withContext(Dispatchers.IO) { nativePairManual(addr, pin) }
+
+    suspend fun pairUri(uri: String): String =
+        withContext(Dispatchers.IO) { nativePairUri(uri) }
+
+    suspend fun listPeers(): String = withContext(Dispatchers.IO) { nativeListPeers() }
+
+    suspend fun listMessages(peerId: String): String =
+        withContext(Dispatchers.IO) { nativeListMessages(peerId) }
+
+    suspend fun sendMessage(peerId: String, text: String): String =
+        withContext(Dispatchers.IO) { nativeSendMessage(peerId, text) }
+
+    suspend fun sendFile(peerId: String, filePath: String): String =
+        withContext(Dispatchers.IO) { nativeSendFile(peerId, filePath) }
+
+    suspend fun saveAs(msgId: String, destPath: String, moveOut: Boolean): String =
+        withContext(Dispatchers.IO) { nativeSaveAs(msgId, destPath, moveOut) }
+
+    suspend fun doctor(): String = withContext(Dispatchers.IO) { nativeDoctor() }
+}

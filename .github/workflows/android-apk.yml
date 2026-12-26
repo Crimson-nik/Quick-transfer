@@ -1,0 +1,63 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - "crates/transfer-protocol/**"
+      - "crates/transfer-storage/**"
+      - "crates/transfer-discovery/**"
+      - "crates/transfer-core/**"
+      - "crates/transfer-ffi/**"
+      - "android/**"
+      - ".github/workflows/android-apk.yml"
+
+jobs:
+  build-apk:
+    name: Build arm64-v8a Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK r26d
+        run: sdkmanager "ndk;26.3.11579264"
+
+      - name: Install Rust & Android arm64 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build libtransfer_ffi.so (arm64-v8a)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/26.3.11579264
+        run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build -p transfer-ffi --release
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload QuickTransfer APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickTransfer-arm64-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

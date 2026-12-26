@@ -31,7 +31,17 @@ No cloud servers, no accounts, no WhatsApp self-chats, no broken USB MTP cables.
 | [`crates/transfer-discovery`](crates/transfer-discovery) | mDNS-SD (`_quicktransfer._tcp.local.`), UDP multicast fallback, local interface enumeration, AP-isolation hint, `/24` subnet scanner |
 | [`crates/transfer-core`](crates/transfer-core) | TLS 1.3 pinned server & client, `QTBUNDL1` small-file bundler, dedicated `Vault`, Smart Save As, offline chat queue, `doctor` diagnostics |
 | [`crates/transfer-cli`](crates/transfer-cli) | Headless `quicktransfer` CLI (`recv`, `pair`, `send`, `send-dir`, `msg`, `chat`, `save-as`, `relocate`, `clipboard`, `discover`, `devices`, `status`, `vault`, `doctor`) |
-| [`crates/transfer-desktop`](crates/transfer-desktop) | **Pure Rust Desktop App** (`iced` + `wgpu`): chat-first UI, ambient animated background canvas, native QR code renderer, drag-and-drop, Smart Save As (Copy / Move), Vault dashboard, Network Doctor (Windows & Linux!) |
+| [`crates/transfer-desktop`](crates/transfer-desktop) | **Pure Rust Desktop App** (`iced` + `wgpu`): chat-first UI, crisp Dark/Light modes, native QR code renderer, drag-and-drop, Smart Save As (Copy / Move), **Devices / My Files / Settings** navigation (Windows & Linux!) |
+| [`crates/transfer-ffi`](crates/transfer-ffi) | Android JNI bridge exposing `QuickTransferEngine` (`libtransfer_ffi.so`, `arm64-v8a`) |
+| [`android/`](android) | Native Kotlin + Jetpack Compose Android app (Foreground Service, Share Sheet, chat threads, Save to Downloads) |
+
+---
+
+## Android APK (Built Automatically on GitHub Actions)
+
+1. Push this repo to GitHub.
+2. Open the **Actions** tab → **Build Android APK** → download **`QuickTransfer-arm64-debug-apk`**.
+3. Transfer & install `app-debug.apk` on your Android phone!
 
 ---
 

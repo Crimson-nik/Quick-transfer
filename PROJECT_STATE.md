@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Also check [graphify-out/GRAPH_REPORT.md](graphify-out/GRAPH_REPORT.md) and [graphify-out/graph.json](graphify-out/graph.json) before broad code searches.
 
-**Last Updated**: 2026-12-26 (Phase 3 Desktop App complete & release-built!)
-**Current Phase**: Phase 3 DONE → Next: Phase 4 (`crates/transfer-ffi` UniFFI + `android/` Kotlin/Jetpack Compose APK)
+**Last Updated**: 2026-12-26 (Phase 3.5 UI/Vault fix + Phase 4 Android Bridge & CI APK Builder complete!)
+**Current Phase**: Phase 4 DONE → Push to GitHub to download `QuickTransfer-arm64-debug-apk` from Actions! Next: Phase 5 (Android Fast File Manager & QR camera scanner) + RustyFiles-style smooth built-in desktop file browser.
 
 ---
 
@@ -15,7 +15,7 @@
 | Product / CLI Name | `QuickTransfer` / `quicktransfer` | Matches workspace folder |
 | Language & Core | **100% Pure Rust** workspace (`unsafe_code = "forbid"`) | Zero-cloud TLS 1.3 (`rustls` + `ring` + `rcgen`), `blake3`, bundled SQLite (`rusqlite`) |
 | Desktop UI Stack (Phase 3) | **Pure Rust (`iced` with `wgpu` backend)** | Zero WebView; supports 120 Hz spring animations, glass effects & custom background shaders |
-| Android UI Stack (Phases 4–5) | Native **Kotlin + Jetpack Compose** via UniFFI | Smooth 120 Hz file manager, Direct Share, Foreground Service |
+| Android UI Stack (Phases 4–5) | Native **Kotlin + Jetpack Compose** via `transfer-ffi` JNI bridge | JSON-over-JNI (`jni = "0.21"`) for zero version-skew CI builds; `arm64-v8a` APK built via GitHub Actions |
 | Storage & Transfer Model | **Dedicated Vault + Chat-First Threads + Smart Save As** | Every paired device has a chat thread for text, URLs, & file attachments. Received files land atomically inside `<vault>/media/<peer>/<YM>/`. "Save As" supports **Copy** (default, keeps Vault copy) & **Move** (saves disk space, records export path so chat STILL opens it!). |
 | Knowledge Graph | **graphify** (`graphify-out/`) | Must be kept updated as milestones progress |
 | Continuity Log | This file (`PROJECT_STATE.md`) | Updated after every milestone with exact test results & next tasks |
@@ -56,19 +56,21 @@
 
 ---
 
-## Implemented Crates (6 Total)
+## Implemented Crates (7 Total) + Android App
 
-1. **`crates/transfer-protocol`** — Constants, headers, `/v1/*` DTOs (including `ChatMessageRequest`/`Ack`, `ChatMessageKind`, `BundleTransferResponse`, `Capability::ChatMessages`, `Capability::VaultStorage`), `QrPairingPayload`, adaptive chunking (1/4/8/16 MiB), `u64`-safe `ChunkBitmap`, `compute_resume_key`, cross-platform `sanitize_relative_path`, `resolve_conflict_path`.
+1. **`crates/transfer-protocol`** — Constants, headers, `/v1/*` DTOs, `QrPairingPayload`, adaptive chunking (1/4/8/16 MiB), `u64`-safe `ChunkBitmap`, `compute_resume_key`, cross-platform `sanitize_relative_path`, `resolve_conflict_path`.
 2. **`crates/transfer-storage`** — Bundled SQLite WAL with idempotent V1 → V2 migration (`identity`, `trusted_peers`, `transfer_jobs`, `transfer_chunks`, `clipboard_history`, `settings`, `chat_messages`, `file_exports`).
 3. **`crates/transfer-discovery`** — `mdns-sd`, UDP multicast/broadcast fallback, `/24` subnet sweep fallback, AP-isolation detection, local interface enumeration.
-4. **`crates/transfer-core`** — TLS 1.3 pinned server & client, `QTBUNDL1` small-file bundler, dedicated `Vault`, Smart Save As (`Copy`/`Move`), `reclaim_exported_vault_copies`, `relocate_external_file`, offline chat queue, `doctor` diagnostics, e2e tests.
-5. **`crates/transfer-cli`** — `quicktransfer` CLI (`recv`, `pair`, `send`, `send-dir`, `discover`, `relocate`, `msg`, `chat`, `save-as [--move]`, `clipboard`, `devices`, `status`, `vault`, `doctor`).
+4. **`crates/transfer-core`** — TLS 1.3 pinned server & client, `QTBUNDL1` small-file bundler, dedicated `Vault` (with **smart writable fallback chain** probing writability across LocalAppData → Home → ExeDir → TempDir!), Smart Save As (`Copy`/`Move`), `reclaim_exported_vault_copies`, `relocate_external_file`, offline chat queue, `doctor` diagnostics, e2e tests.
+5. **`crates/transfer-cli`** — `quicktransfer` CLI.
 6. **`crates/transfer-desktop`** — **Pure Rust `iced` (`0.13`) + `wgpu` GUI** (`quicktransfer-desktop`):
-   - `theme.rs`: Dark/Light hairline design tokens.
-   - `ambient.rs`: GPU-accelerated gently drifting ambient glow orbs + native `QrCanvas` renderer (`qrcode`).
+   - `theme.rs`: Real `iced::Theme::custom` Dark & Light themes with crisp WCAG text contrast on every widget.
+   - `ambient.rs`: Minimal studio `CleanBackground` (subtle dot grid — removed concentric circles!) + native `QrCanvas`.
    - `platform.rs`: Cross-platform open file, `explorer /select` / `xdg-open` reveal, `arboard` clipboard, human byte/speed formatters.
-   - `app.rs`: Chat-first split view, real-time `EngineEvent` broadcast subscription, drag-and-drop file/folder sending, native `rfd` dialogs, **Open / Show / Save As (Copy) / Move to…** buttons directly inside chat bubbles, Pair/QR screen, Vault dashboard, Network Doctor.
-   - `main.rs`: `windows_subsystem = "windows"` on release builds (no console window!).
+   - `app.rs`: Plain-English human-friendly nav (**Devices**, **My Files**, **Settings**), custom storage folder picker, drag-and-drop, **Open / Show / Save a Copy / Move to Folder** buttons inside chat bubbles, and **Troubleshoot Connection** neatly tucked inside Settings.
+7. **`crates/transfer-ffi`** — Android JNI bridge (`cdylib` → `libtransfer_ffi.so`, `arm64-v8a`) exposing `QuickTransferEngine` cleanly to Kotlin/Compose.
+8. **`android/`** — Kotlin + Jetpack Compose Material 3 app (`MainActivity.kt`, `QuickTransferBridge.kt`, `QuickTransferService.kt` with `WifiLock` + `MulticastLock` + `WakeLock`, Share Sheet `SEND`/`SEND_MULTIPLE`, `MANAGE_EXTERNAL_STORAGE` onboarding, Dark/Light themes, chat threads, Connect & Settings tabs).
+9. **`.github/workflows/android-apk.yml`** — Automated GitHub Actions workflow compiling `libtransfer_ffi.so` (`cargo-ndk`) + building & uploading **`QuickTransfer-arm64-debug-apk`**.
 
 ---
 
@@ -89,6 +91,11 @@
 | 2026-12-26 | Phase 3 | `cargo clippy --offline -p transfer-desktop --all-targets -- -D warnings` | PASS (0 warnings) |
 | 2026-12-26 | Phase 3 | `cargo build --offline --release -p transfer-desktop -p transfer-cli` | PASS (`target/release/quicktransfer-desktop.exe` & `quicktransfer.exe`) |
 | 2026-12-26 | Phase 3 | `graphify` rebuild | PASS (**739 nodes, 1,804 edges, 29 communities**) |
+| 2026-12-26 | Phase 3.5 | `cargo clippy --offline -p transfer-core -p transfer-desktop --all-targets -- -D warnings` | PASS (0 warnings — UI overhaul + Light mode + writable Vault fallback) |
+| 2026-12-26 | Phase 3.5 | `cargo build --offline --release -p transfer-desktop` | PASS (`target/release/quicktransfer-desktop.exe`) |
+| 2026-12-26 | Phase 4 | `cargo clippy --offline -p transfer-ffi --all-targets -- -D warnings` | PASS (0 warnings) |
+| 2026-12-26 | Phase 4 | `cargo test --offline -p transfer-core` | PASS (6/6 — unit 2, e2e 4) |
+| 2026-12-26 | Phase 4 | `graphify` rebuild | PASS (**874 nodes, 2,110 edges, 39 communities**) |
 
 ### End-to-End Scenarios Verified in `tests/e2e_engine.rs`
 - Wrong PIN rejected; valid PIN succeeds; reused PIN rejected.

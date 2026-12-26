@@ -1,13 +1,13 @@
-//! Main Elm-architecture desktop application for QuickTransfer (pure Rust `iced` + `wgpu`).
+//! Clean, human-friendly QuickTransfer Desktop UI (pure Rust `iced` + `wgpu`).
 
-use crate::ambient::{AmbientBackground, QrCanvas};
+use crate::ambient::{CleanBackground, QrCanvas};
 use crate::platform::{
     default_device_name, format_bytes, format_speed, open_target, read_clipboard_text,
     show_in_folder, write_clipboard_text,
 };
 use crate::theme::{
     badge_style, bubble_style, card_style, chip_button, drop_overlay_style, input_style,
-    primary_button, sidebar_style, subtle_button, Palette,
+    nav_button, primary_button, sidebar_style, Palette,
 };
 use iced::event::{self, Event};
 use iced::time;
@@ -34,16 +34,16 @@ use transfer_protocol::{
 };
 use transfer_storage::{ChatMessage, ChatThreadSummary, ExportMode, TransferDirection, TrustedPeer};
 
-/// Active right-hand panel view.
+/// Active main panel view (simple, everyday navigation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveView {
     Chat(String),
-    Pair,
-    Vault,
-    Doctor,
+    Connect,
+    MyFiles,
+    Settings,
 }
 
-/// Live in-flight transfer progress tracked in the chat thread.
+/// Live in-flight transfer progress.
 #[derive(Debug, Clone)]
 pub struct ActiveTransfer {
     pub rel_path: String,
@@ -58,12 +58,12 @@ pub struct ChatRow {
     pub msg: ChatMessage,
     pub accessible_path: Option<String>,
     pub has_vault_copy: bool,
-    pub export_count: usize,
 }
 
 /// Application state.
 pub struct QuickTransferApp {
     engine: Option<Arc<QuickTransferEngine>>,
+    custom_vault_root: Option<PathBuf>,
     is_dark: bool,
     view: ActiveView,
     peers: Vec<TrustedPeer>,
@@ -76,12 +76,13 @@ pub struct QuickTransferApp {
     current_qr: Option<QrPairingPayload>,
     current_qr_uri: String,
     doctor_report: Option<DoctorReport>,
+    show_diagnostics: bool,
     vault_free_bytes: u64,
     active_transfers: HashMap<String, ActiveTransfer>,
     status_toast: Option<String>,
     startup_error: Option<String>,
     is_drag_hovering: bool,
-    ambient_phase: f32,
+    tick_counter: u64,
 }
 
 impl std::fmt::Debug for QuickTransferApp {
@@ -89,15 +90,16 @@ impl std::fmt::Debug for QuickTransferApp {
         f.debug_struct("QuickTransferApp")
             .field("view", &self.view)
             .field("peers", &self.peers.len())
-            .field("messages", &self.messages.len())
+            .field("is_dark", &self.is_dark)
             .finish()
     }
 }
 
-/// All UI and async messages.
+/// All UI & async messages.
 #[derive(Debug, Clone)]
 pub enum Message {
     EngineStarted(Result<Arc<QuickTransferEngine>, String>),
+    EngineNotice(String),
     Tick,
     ToggleTheme,
     OpenView(ActiveView),
@@ -108,7 +110,6 @@ pub enum Message {
     PickAndSendFile,
     PickAndSendFolder,
     SendPaths(Vec<PathBuf>),
-    EngineNotice(String),
     TransferProgressUpdate {
         key: String,
         rel_path: String,
@@ -128,6 +129,8 @@ pub enum Message {
     },
     SaveAsCompleted(Result<String, String>),
     OpenVaultFolder,
+    PickCustomVaultFolder,
+    CustomVaultPicked(Option<PathBuf>),
     CleanupVault,
     ReclaimVault,
     MaintenanceDone(Result<String, String>),
@@ -139,6 +142,7 @@ pub enum Message {
     SubmitPairManual,
     SubmitPairUri,
     PairCompleted(Result<TrustedPeer, String>),
+    ToggleDiagnostics,
     RunDoctor,
     CopyFirewallCmd,
     WindowEvent(Event),
@@ -149,8 +153,9 @@ impl QuickTransferApp {
     pub fn boot() -> (Self, Task<Message>) {
         let app = Self {
             engine: None,
+            custom_vault_root: None,
             is_dark: true,
-            view: ActiveView::Pair,
+            view: ActiveView::Connect,
             peers: Vec::new(),
             threads: HashMap::new(),
             messages: Vec::new(),
@@ -161,19 +166,25 @@ impl QuickTransferApp {
             current_qr: None,
             current_qr_uri: String::new(),
             doctor_report: None,
+            show_diagnostics: false,
             vault_free_bytes: 0,
             active_transfers: HashMap::new(),
-            status_toast: Some("Starting QuickTransfer encrypted engine…".into()),
+            status_toast: Some("Starting QuickTransfer…".into()),
             startup_error: None,
             is_drag_hovering: false,
-            ambient_phase: 0.0,
+            tick_counter: 0,
         };
 
-        let task = Task::perform(
+        (app, Self::start_engine_task(None))
+    }
+
+    fn start_engine_task(custom_root: Option<PathBuf>) -> Task<Message> {
+        Task::perform(
             async move {
+                let vault_root = custom_root.unwrap_or_else(Vault::default_root);
                 let config = EngineConfig {
                     display_name: default_device_name(),
-                    vault_root: Vault::default_root(),
+                    vault_root,
                     listen_port: DEFAULT_PORT,
                     default_auto_accept: true,
                     enable_discovery: true,
@@ -184,28 +195,22 @@ impl QuickTransferApp {
                     .map_err(|e| e.to_string())
             },
             Message::EngineStarted,
-        );
-
-        (app, task)
+        )
     }
 
     pub fn title(&self) -> String {
         match &self.engine {
-            Some(e) => format!("QuickTransfer — {} (:{} )", e.identity.display_name, e.bound_addr.port()),
+            Some(e) => format!("QuickTransfer — {}", e.identity.display_name),
             None => "QuickTransfer".to_owned(),
         }
     }
 
     pub fn theme(&self) -> Theme {
-        if self.is_dark {
-            Theme::Dark
-        } else {
-            Theme::Light
-        }
+        Palette::from_dark(self.is_dark).to_iced_theme()
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let tick = time::every(Duration::from_millis(50)).map(|_| Message::Tick);
+        let tick = time::every(Duration::from_secs(1)).map(|_| Message::Tick);
         let win = event::listen().map(Message::WindowEvent);
         if let Some(engine) = &self.engine {
             let events = engine.events.clone();
@@ -224,15 +229,15 @@ impl QuickTransferApp {
                                     total_bytes,
                                     ..
                                 }) => {
-                    let _ = output
-                        .send(Message::TransferProgressUpdate {
-                            key: job_id,
-                            rel_path,
-                            sent: verified_bytes,
-                            total: total_bytes,
-                            speed_bps: 0.0,
-                        })
-                        .await;
+                                    let _ = output
+                                        .send(Message::TransferProgressUpdate {
+                                            key: job_id,
+                                            rel_path,
+                                            sent: verified_bytes,
+                                            total: total_bytes,
+                                            speed_bps: 0.0,
+                                        })
+                                        .await;
                                 }
                                 Ok(EngineEvent::TransferCompleted {
                                     rel_path,
@@ -241,7 +246,7 @@ impl QuickTransferApp {
                                 }) => {
                                     let _ = output
                                         .send(Message::EngineNotice(format!(
-                                            "Received {rel_path} ({}) in Vault!",
+                                            "Saved {rel_path} ({})",
                                             format_bytes(total_bytes)
                                         )))
                                         .await;
@@ -257,7 +262,7 @@ impl QuickTransferApp {
                                 Ok(EngineEvent::PeerPaired { peer }) => {
                                     let _ = output
                                         .send(Message::EngineNotice(format!(
-                                            "Paired with {}!",
+                                            "Connected to {}",
                                             peer.display_name
                                         )))
                                         .await;
@@ -299,11 +304,8 @@ impl QuickTransferApp {
                 self.messages = raw
                     .into_iter()
                     .map(|msg| {
-                        let accessible_path = store.resolve_accessible_path(&msg.msg_id).ok().flatten();
-                        let export_count = store
-                            .list_file_exports(&msg.msg_id)
-                            .map(|v| v.len())
-                            .unwrap_or(0);
+                        let accessible_path =
+                            store.resolve_accessible_path(&msg.msg_id).ok().flatten();
                         let has_vault_copy = msg
                             .vault_path
                             .as_deref()
@@ -313,7 +315,6 @@ impl QuickTransferApp {
                             msg,
                             accessible_path,
                             has_vault_copy,
-                            export_count,
                         }
                     })
                     .collect();
@@ -345,6 +346,7 @@ impl QuickTransferApp {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::EngineStarted(Ok(engine)) => {
+                self.startup_error = None;
                 self.engine = Some(engine.clone());
                 self.doctor_report = Some(engine.doctor());
                 self.regenerate_qr();
@@ -353,17 +355,15 @@ impl QuickTransferApp {
                     self.view = ActiveView::Chat(first.device_id.clone());
                     self.reload_state();
                 } else {
-                    self.view = ActiveView::Pair;
+                    self.view = ActiveView::Connect;
                 }
-                self.status_toast = Some(format!(
-                    "Ready on port {} · TLS 1.3 pinned",
-                    engine.bound_addr.port()
-                ));
+                self.status_toast = Some("Ready on Wi-Fi".into());
                 Task::none()
             }
             Message::EngineStarted(Err(err)) => {
                 self.startup_error = Some(err.clone());
-                self.status_toast = Some(err);
+                self.status_toast = Some("Could not access storage folder".into());
+                self.view = ActiveView::MyFiles;
                 Task::none()
             }
             Message::EngineNotice(note) => {
@@ -372,8 +372,8 @@ impl QuickTransferApp {
                 Task::none()
             }
             Message::Tick => {
-                self.ambient_phase += 0.016;
-                if ((self.ambient_phase * 100.0) as u64).is_multiple_of(20) {
+                self.tick_counter = self.tick_counter.saturating_add(1);
+                if self.engine.is_some() {
                     self.reload_state();
                 }
                 Task::none()
@@ -384,12 +384,12 @@ impl QuickTransferApp {
             }
             Message::OpenView(view) => {
                 self.view = view.clone();
-                if view == ActiveView::Doctor {
+                if view == ActiveView::Connect && self.current_qr.is_none() {
+                    self.regenerate_qr();
+                } else if view == ActiveView::Settings {
                     if let Some(engine) = &self.engine {
                         self.doctor_report = Some(engine.doctor());
                     }
-                } else if view == ActiveView::Pair && self.current_qr.is_none() {
-                    self.regenerate_qr();
                 }
                 self.reload_state();
                 Task::none()
@@ -409,12 +409,12 @@ impl QuickTransferApp {
                     return Task::none();
                 }
                 let (Some(engine), Some(peer)) = (self.engine.clone(), self.active_peer()) else {
-                    self.status_toast = Some("Pair and select a device first.".into());
+                    self.status_toast = Some("Connect and select a device first.".into());
                     return Task::none();
                 };
                 let Some(addr) = Self::peer_addr(&peer) else {
                     self.status_toast = Some(format!(
-                        "No known IP:PORT for {}. Re-pair or refresh discovery.",
+                        "Can't reach {} right now. Check Wi-Fi.",
                         peer.display_name
                     ));
                     return Task::none();
@@ -425,23 +425,20 @@ impl QuickTransferApp {
                         engine
                             .send_message(&peer, addr, &text)
                             .await
-                            .map(|m| format!("Message {:?}", m.delivery_status))
+                            .map(|m| format!("{:?}", m.delivery_status))
                             .map_err(|e| e.to_string())
                     },
                     Message::ChatSent,
                 )
             }
             Message::ChatSent(res) => {
-                match res {
-                    Ok(status) => self.status_toast = Some(status),
-                    Err(e) => self.status_toast = Some(e),
-                }
+                self.status_toast = Some(res.unwrap_or_else(|e| e));
                 self.reload_state();
                 Task::none()
             }
             Message::PickAndSendFile => {
                 if self.active_peer().is_none() {
-                    self.status_toast = Some("Select a paired device chat first.".into());
+                    self.status_toast = Some("Select a device chat first.".into());
                     return Task::none();
                 }
                 Task::perform(
@@ -449,7 +446,7 @@ impl QuickTransferApp {
                         rfd::AsyncFileDialog::new()
                             .pick_files()
                             .await
-                            .map(|handles| handles.into_iter().map(|h| h.path().to_path_buf()).collect())
+                            .map(|hs| hs.into_iter().map(|h| h.path().to_path_buf()).collect())
                             .unwrap_or_default()
                     },
                     Message::SendPaths,
@@ -457,7 +454,7 @@ impl QuickTransferApp {
             }
             Message::PickAndSendFolder => {
                 if self.active_peer().is_none() {
-                    self.status_toast = Some("Select a paired device chat first.".into());
+                    self.status_toast = Some("Select a device chat first.".into());
                     return Task::none();
                 }
                 Task::perform(
@@ -476,15 +473,14 @@ impl QuickTransferApp {
                     return Task::none();
                 }
                 let (Some(engine), Some(peer)) = (self.engine.clone(), self.active_peer()) else {
-                    self.status_toast = Some("Open a paired device chat before dropping files.".into());
+                    self.status_toast = Some("Select a device chat before dropping files.".into());
                     return Task::none();
                 };
                 let Some(addr) = Self::peer_addr(&peer) else {
-                    self.status_toast = Some(format!("No IP:PORT saved for {}.", peer.display_name));
+                    self.status_toast = Some(format!("No address saved for {}.", peer.display_name));
                     return Task::none();
                 };
-                let count = paths.len();
-                self.status_toast = Some(format!("Sending {count} item(s) to {}…", peer.display_name));
+                self.status_toast = Some(format!("Sending to {}…", peer.display_name));
                 Task::perform(
                     async move {
                         let mut sent = 0usize;
@@ -532,7 +528,7 @@ impl QuickTransferApp {
                                 }
                             }
                         }
-                        Ok(format!("Transfer complete — {sent} sent, {skipped} skipped duplicate(s)."))
+                        Ok(format!("Done — {sent} sent, {skipped} already existed"))
                     },
                     Message::TransferFinished,
                 )
@@ -557,20 +553,17 @@ impl QuickTransferApp {
             }
             Message::TransferFinished(res) => {
                 self.active_transfers.clear();
-                match res {
-                    Ok(msg) => self.status_toast = Some(msg),
-                    Err(err) => self.status_toast = Some(err),
-                }
+                self.status_toast = Some(res.unwrap_or_else(|e| e));
                 self.reload_state();
                 Task::none()
             }
             Message::PushClipboard => {
                 let (Some(engine), Some(peer)) = (self.engine.clone(), self.active_peer()) else {
-                    self.status_toast = Some("Select a paired device first.".into());
+                    self.status_toast = Some("Select a device first.".into());
                     return Task::none();
                 };
                 let Some(addr) = Self::peer_addr(&peer) else {
-                    self.status_toast = Some("No IP:PORT known for this peer.".into());
+                    self.status_toast = Some("Can't reach this device right now.".into());
                     return Task::none();
                 };
                 let text = match read_clipboard_text() {
@@ -603,7 +596,7 @@ impl QuickTransferApp {
                             },
                         )
                         .await
-                        .map(|()| "Clipboard pushed!".to_owned())
+                        .map(|()| "Copied to other device!".to_owned())
                         .map_err(|e| e.to_string())
                     },
                     Message::ClipboardResult,
@@ -640,20 +633,18 @@ impl QuickTransferApp {
                             .save_file()
                             .await;
                         let Some(handle) = picked else {
-                            return Ok("Save As cancelled.".to_owned());
+                            return Ok("Cancelled".to_owned());
                         };
                         let res = engine
                             .save_as(&msg_id, handle.path(), mode)
                             .map_err(|e| e.to_string())?;
                         Ok(match mode {
-                            ExportMode::Copy => format!(
-                                "Saved copy to {} (Vault copy kept safe).",
-                                res.saved_path.display()
-                            ),
-                            ExportMode::Move => format!(
-                                "Moved to {} (still accessible from chat!).",
-                                res.saved_path.display()
-                            ),
+                            ExportMode::Copy => {
+                                format!("Saved copy to {}", res.saved_path.display())
+                            }
+                            ExportMode::Move => {
+                                format!("Moved to {} (still in chat)", res.saved_path.display())
+                            }
                         })
                     },
                     Message::SaveAsCompleted,
@@ -670,6 +661,21 @@ impl QuickTransferApp {
                 }
                 Task::none()
             }
+            Message::PickCustomVaultFolder => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                Message::CustomVaultPicked,
+            ),
+            Message::CustomVaultPicked(Some(folder)) => {
+                self.custom_vault_root = Some(folder.clone());
+                self.status_toast = Some(format!("Switching storage to {}…", folder.display()));
+                Self::start_engine_task(Some(folder))
+            }
+            Message::CustomVaultPicked(None) => Task::none(),
             Message::CleanupVault => {
                 let Some(engine) = self.engine.clone() else {
                     return Task::none();
@@ -681,9 +687,9 @@ impl QuickTransferApp {
                     .and_then(|s| s.active_resumable_job_ids().ok())
                     .map(|ids| engine.vault.cleanup_default_stale(&ids));
                 let msg = match res {
-                    Some(Ok(n)) => Ok(format!("Removed {n} orphaned stale .part file(s).")),
+                    Some(Ok(n)) => Ok(format!("Removed {n} old temporary file(s)")),
                     Some(Err(e)) => Err(e.to_string()),
-                    None => Err("Storage lock busy.".into()),
+                    None => Err("Storage busy — try again".into()),
                 };
                 Task::done(Message::MaintenanceDone(msg))
             }
@@ -694,7 +700,7 @@ impl QuickTransferApp {
                 let res = engine
                     .storage
                     .lock()
-                    .map_err(|_| "Storage lock busy.".to_owned())
+                    .map_err(|_| "Storage busy".to_owned())
                     .and_then(|s| {
                         engine
                             .vault
@@ -703,7 +709,7 @@ impl QuickTransferApp {
                     });
                 let msg = res.map(|(files, bytes)| {
                     format!(
-                        "Reclaimed {files} Vault copy/copies ({}) — exported files remain linked in chat!",
+                        "Freed {} ({files} saved copy/copies remain in your folders)",
                         format_bytes(bytes)
                     )
                 });
@@ -716,13 +722,13 @@ impl QuickTransferApp {
             }
             Message::RefreshQr => {
                 self.regenerate_qr();
-                self.status_toast = Some("Generated fresh 6-digit pairing PIN (5 min TTL).".into());
+                self.status_toast = Some("Generated a new code".into());
                 Task::none()
             }
             Message::CopyQrUri => {
                 self.status_toast = Some(
                     write_clipboard_text(&self.current_qr_uri)
-                        .map(|()| "Copied pairing URI to clipboard!".to_owned())
+                        .map(|()| "Copied connect link!".to_owned())
                         .unwrap_or_else(|e| e),
                 );
                 Task::none()
@@ -752,7 +758,7 @@ impl QuickTransferApp {
                 };
                 let pin = self.pair_pin_input.trim().to_owned();
                 if pin.is_empty() {
-                    self.status_toast = Some("Enter the 6-digit PIN shown on the other device.".into());
+                    self.status_toast = Some("Enter the 6-digit code from the other device".into());
                     return Task::none();
                 }
                 Task::perform(
@@ -776,11 +782,11 @@ impl QuickTransferApp {
                     }
                 };
                 let Some(first_ip) = payload.ip_list.first().cloned() else {
-                    self.status_toast = Some("Pairing URI has no LAN IP address.".into());
+                    self.status_toast = Some("Connect link has no IP address".into());
                     return Task::none();
                 };
                 let Ok(addr) = format!("{first_ip}:{}", payload.port).parse::<SocketAddr>() else {
-                    self.status_toast = Some("Invalid address inside pairing URI.".into());
+                    self.status_toast = Some("Invalid address inside link".into());
                     return Task::none();
                 };
                 Task::perform(
@@ -803,7 +809,7 @@ impl QuickTransferApp {
                     Ok(peer) => {
                         self.pair_pin_input.clear();
                         self.pair_uri_input.clear();
-                        self.status_toast = Some(format!("Paired with {}!", peer.display_name));
+                        self.status_toast = Some(format!("Connected to {}", peer.display_name));
                         self.view = ActiveView::Chat(peer.device_id);
                         self.reload_state();
                     }
@@ -811,10 +817,19 @@ impl QuickTransferApp {
                 }
                 Task::none()
             }
+            Message::ToggleDiagnostics => {
+                self.show_diagnostics = !self.show_diagnostics;
+                if self.show_diagnostics {
+                    if let Some(engine) = &self.engine {
+                        self.doctor_report = Some(engine.doctor());
+                    }
+                }
+                Task::none()
+            }
             Message::RunDoctor => {
                 if let Some(engine) = &self.engine {
                     self.doctor_report = Some(engine.doctor());
-                    self.status_toast = Some("Diagnostics refreshed.".into());
+                    self.status_toast = Some("Connection check refreshed".into());
                 }
                 Task::none()
             }
@@ -822,7 +837,7 @@ impl QuickTransferApp {
                 if let Some(report) = &self.doctor_report {
                     self.status_toast = Some(
                         write_clipboard_text(&report.firewall_command)
-                            .map(|()| "Firewall command copied!".to_owned())
+                            .map(|()| "Command copied!".to_owned())
                             .unwrap_or_else(|e| e),
                     );
                 }
@@ -847,18 +862,15 @@ impl QuickTransferApp {
     pub fn view(&self) -> Element<'_, Message> {
         let p = Palette::from_dark(self.is_dark);
 
-        let bg = canvas(AmbientBackground {
-            phase: self.ambient_phase,
-            palette: p,
-        })
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let bg = canvas(CleanBackground { palette: p })
+            .width(Length::Fill)
+            .height(Length::Fill);
 
         let main_content = match &self.view {
             ActiveView::Chat(_) => self.view_chat(p),
-            ActiveView::Pair => self.view_pair(p),
-            ActiveView::Vault => self.view_vault(p),
-            ActiveView::Doctor => self.view_doctor(p),
+            ActiveView::Connect => self.view_connect(p),
+            ActiveView::MyFiles => self.view_my_files(p),
+            ActiveView::Settings => self.view_settings(p),
         };
 
         let layout = row![
@@ -866,7 +878,7 @@ impl QuickTransferApp {
             container(main_content)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .padding(20),
+                .padding(24),
         ]
         .width(Length::Fill)
         .height(Length::Fill);
@@ -878,15 +890,17 @@ impl QuickTransferApp {
                 container(
                     container(
                         column![
-                            text("Drop files or folders to beam").size(26).color(p.accent),
-                            text("Encrypted TLS 1.3 · Adaptive chunk resume · Saved in Vault")
-                                .size(14)
-                                .color(p.text_muted),
+                            text("Drop files or folders to send")
+                                .size(24)
+                                .color(p.accent),
+                            text("Fast Wi-Fi transfer · Resumes if interrupted")
+                                .size(13)
+                                .color(p.text_secondary),
                         ]
                         .spacing(8)
                         .align_x(Alignment::Center),
                     )
-                    .padding(40)
+                    .padding(42)
                     .style(drop_overlay_style(p)),
                 )
                 .width(Length::Fill)
@@ -901,45 +915,49 @@ impl QuickTransferApp {
     }
 
     fn view_sidebar(&self, p: Palette) -> Element<'_, Message> {
-        let port_label = self
-            .engine
-            .as_ref()
-            .map(|e| format!("TLS 1.3 · Port {}", e.bound_addr.port()))
-            .unwrap_or_else(|| "Starting engine…".into());
+        let status_dot = if self.engine.is_some() {
+            p.success
+        } else if self.startup_error.is_some() {
+            p.danger
+        } else {
+            p.warning
+        };
+        let status_text = if self.engine.is_some() {
+            "Ready on Wi-Fi"
+        } else if self.startup_error.is_some() {
+            "Pick storage folder"
+        } else {
+            "Starting…"
+        };
 
-        let header = column![
-            row![
-                container(text("QT").size(14).color(if p.is_dark {
-                    iced::Color::from_rgb8(9, 14, 20)
-                } else {
-                    iced::Color::WHITE
-                }))
-                .padding([5, 9])
-                .style(badge_style(p.accent, if p.is_dark {
-                    iced::Color::from_rgb8(9, 14, 20)
-                } else {
-                    iced::Color::WHITE
-                })),
-                column![
-                    text("QuickTransfer").size(18).color(p.text_primary),
-                    text(port_label).size(11).color(p.text_muted),
+        let header = row![
+            container(text("QT").size(13).color(p.text_on_accent))
+                .padding([6, 9])
+                .style(badge_style(p.accent, p.text_on_accent)),
+            column![
+                text("QuickTransfer").size(16).color(p.text_primary),
+                row![
+                    text("●").size(9).color(status_dot),
+                    text(status_text).size(11).color(p.text_muted),
                 ]
-                .spacing(1),
+                .spacing(5)
+                .align_y(Alignment::Center),
             ]
-            .spacing(10)
-            .align_y(Alignment::Center),
+            .spacing(1),
         ]
+        .spacing(10)
+        .align_y(Alignment::Center)
         .padding([18, 16]);
 
-        let mut peer_list = Column::new().spacing(6);
+        let mut peer_list = Column::new().spacing(4);
         if self.peers.is_empty() {
             peer_list = peer_list.push(
                 container(
-                    text("No paired devices yet.\nClick Pair Device to scan QR or enter a PIN.")
+                    text("No devices connected yet.")
                         .size(12)
                         .color(p.text_muted),
                 )
-                .padding(12),
+                .padding([8, 12]),
             );
         } else {
             for peer in &self.peers {
@@ -950,67 +968,80 @@ impl QuickTransferApp {
                     .map(|t| format!("{} · {}", peer.platform.as_str(), format_bytes(t.vault_bytes)))
                     .unwrap_or_else(|| peer.platform.as_str().to_owned());
 
-                let item = button(
-                    column![
-                        row![
-                            container(text("●").size(10).color(p.success)),
-                            text(peer.display_name.clone()).size(14),
+                peer_list = peer_list.push(
+                    button(
+                        column![
+                            row![
+                                text("●").size(9).color(p.success),
+                                text(peer.display_name.clone())
+                                    .size(14)
+                                    .color(if is_selected { p.accent } else { p.text_primary }),
+                            ]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                            text(sub).size(11).color(p.text_muted),
                         ]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                        text(sub).size(11).color(p.text_muted),
-                    ]
-                    .spacing(2),
-                )
-                .width(Length::Fill)
-                .padding([10, 12])
-                .style(subtle_button(p, is_selected))
-                .on_press(Message::SelectPeer(peer.device_id.clone()));
-
-                peer_list = peer_list.push(item);
+                        .spacing(2),
+                    )
+                    .width(Length::Fill)
+                    .padding([9, 12])
+                    .style(nav_button(p, is_selected))
+                    .on_press(Message::SelectPeer(peer.device_id.clone())),
+                );
             }
         }
 
         let nav = column![
-            button(text("+  Pair Device").size(13))
-                .width(Length::Fill)
-                .padding([9, 12])
-                .style(primary_button(p))
-                .on_press(Message::OpenView(ActiveView::Pair)),
-            button(text("Vault Storage").size(13))
-                .width(Length::Fill)
-                .padding([9, 12])
-                .style(subtle_button(p, self.view == ActiveView::Vault))
-                .on_press(Message::OpenView(ActiveView::Vault)),
-            button(text("Network Doctor").size(13))
-                .width(Length::Fill)
-                .padding([9, 12])
-                .style(subtle_button(p, self.view == ActiveView::Doctor))
-                .on_press(Message::OpenView(ActiveView::Doctor)),
-            button(text(if self.is_dark { "Light Mode" } else { "Dark Mode" }).size(13))
-                .width(Length::Fill)
-                .padding([9, 12])
-                .style(subtle_button(p, false))
-                .on_press(Message::ToggleTheme),
+            button(
+                text("+  Connect Device")
+                    .size(13)
+                    .color(p.text_on_accent),
+            )
+            .width(Length::Fill)
+            .padding([10, 12])
+            .style(primary_button(p))
+            .on_press(Message::OpenView(ActiveView::Connect)),
+            button(
+                text("My Files").size(13).color(if self.view == ActiveView::MyFiles {
+                    p.accent
+                } else {
+                    p.text_secondary
+                }),
+            )
+            .width(Length::Fill)
+            .padding([9, 12])
+            .style(nav_button(p, self.view == ActiveView::MyFiles))
+            .on_press(Message::OpenView(ActiveView::MyFiles)),
+            button(
+                text("Settings").size(13).color(if self.view == ActiveView::Settings {
+                    p.accent
+                } else {
+                    p.text_secondary
+                }),
+            )
+            .width(Length::Fill)
+            .padding([9, 12])
+            .style(nav_button(p, self.view == ActiveView::Settings))
+            .on_press(Message::OpenView(ActiveView::Settings)),
         ]
-        .spacing(8)
+        .spacing(6)
         .padding([12, 12]);
 
-        let footer = self.status_toast.as_deref().unwrap_or("Ready");
+        let footer = self.status_toast.as_deref().unwrap_or("");
 
         container(
             column![
                 header,
-                container(text("PAIRED DEVICES").size(10).color(p.text_muted)).padding([4, 16]),
-                scrollable(peer_list.padding([4, 12])).height(Length::Fill),
+                container(text("DEVICES").size(10).color(p.text_muted)).padding([4, 16]),
+                scrollable(peer_list.padding([4, 10])).height(Length::Fill),
                 nav,
                 container(text(footer).size(11).color(p.text_muted))
                     .width(Length::Fill)
-                    .padding([10, 14]),
+                    .padding([8, 14]),
             ]
             .height(Length::Fill),
         )
-        .width(264)
+        .width(248)
         .height(Length::Fill)
         .style(sidebar_style(p))
         .into()
@@ -1020,16 +1051,18 @@ impl QuickTransferApp {
         let Some(peer) = self.active_peer() else {
             return container(
                 column![
-                    text("Welcome to QuickTransfer").size(26).color(p.text_primary),
-                    text("Pair your phone or Linux PC to chat and beam files directly over Wi-Fi.")
+                    text("Send files like chatting")
+                        .size(26)
+                        .color(p.text_primary),
+                    text("Connect your phone or another PC on the same Wi-Fi to start.")
                         .size(14)
                         .color(p.text_muted),
-                    button(text("Pair a Device").size(14))
-                        .padding([10, 20])
+                    button(text("Connect a Device").size(14).color(p.text_on_accent))
+                        .padding([11, 22])
                         .style(primary_button(p))
-                        .on_press(Message::OpenView(ActiveView::Pair)),
+                        .on_press(Message::OpenView(ActiveView::Connect)),
                 ]
-                .spacing(14)
+                .spacing(12)
                 .align_x(Alignment::Center),
             )
             .width(Length::Fill)
@@ -1042,18 +1075,14 @@ impl QuickTransferApp {
         let header = container(
             row![
                 column![
-                    text(peer.display_name.clone()).size(20).color(p.text_primary),
-                    text(format!(
-                        "{} · pinned {}",
-                        peer.platform.as_str(),
-                        short_fingerprint(&peer.cert_sha256)
-                    ))
-                    .size(12)
-                    .color(p.text_muted),
+                    text(peer.display_name.clone()).size(19).color(p.text_primary),
+                    text(format!("{} · Private Wi-Fi link", peer.platform.as_str()))
+                        .size(12)
+                        .color(p.text_muted),
                 ]
                 .spacing(2),
                 horizontal_space(),
-                button(text("Send Clipboard").size(12))
+                button(text("Send Clipboard").size(12).color(p.text_primary))
                     .padding([7, 12])
                     .style(chip_button(p))
                     .on_press(Message::PushClipboard),
@@ -1068,54 +1097,64 @@ impl QuickTransferApp {
         if self.messages.is_empty() {
             list = list.push(
                 container(
-                    text("No messages yet. Type below or drag & drop files/folders anywhere here!")
+                    text("Say hi or drag & drop any file or folder right here.")
                         .size(13)
                         .color(p.text_muted),
                 )
                 .width(Length::Fill)
-                .padding(40)
+                .padding(48)
                 .center_x(Length::Fill),
             );
         } else {
             for row_item in &self.messages {
                 let m = &row_item.msg;
                 let is_self = m.direction == TransferDirection::Send;
+                let txt_primary = if is_self {
+                    iced::Color::WHITE
+                } else {
+                    p.text_primary
+                };
+                let txt_muted = if is_self {
+                    iced::Color::from_rgba8(255, 255, 255, 0.78)
+                } else {
+                    p.text_muted
+                };
                 let is_attachment = matches!(
                     m.kind,
                     ChatMessageKind::File | ChatMessageKind::Image | ChatMessageKind::Video
                 );
 
-                let bubble_content: Element<'_, Message> = if is_attachment {
+                let content: Element<'_, Message> = if is_attachment {
                     let fname = m
                         .original_filename
                         .clone()
                         .unwrap_or_else(|| m.body.clone());
                     let size_lbl = m.total_bytes.map(format_bytes).unwrap_or_default();
                     let loc_lbl = if row_item.has_vault_copy {
-                        "In Vault"
+                        "Saved in My Files"
                     } else if row_item.accessible_path.is_some() {
-                        "Saved externally (linked)"
+                        "Moved to your folder"
                     } else {
-                        "File moved or missing"
+                        "File not found on disk"
                     };
 
                     let mut actions = Row::new().spacing(6);
                     if let Some(path) = &row_item.accessible_path {
                         actions = actions
                             .push(
-                                button(text("Open").size(11))
+                                button(text("Open").size(11).color(p.text_primary))
                                     .padding([5, 10])
                                     .style(chip_button(p))
                                     .on_press(Message::OpenAttachment(path.clone())),
                             )
                             .push(
-                                button(text("Show").size(11))
+                                button(text("Show").size(11).color(p.text_primary))
                                     .padding([5, 10])
                                     .style(chip_button(p))
                                     .on_press(Message::ShowAttachmentInFolder(path.clone())),
                             )
                             .push(
-                                button(text("Save As…").size(11))
+                                button(text("Save a Copy").size(11).color(p.text_primary))
                                     .padding([5, 10])
                                     .style(chip_button(p))
                                     .on_press(Message::SaveAs {
@@ -1126,7 +1165,7 @@ impl QuickTransferApp {
                             );
                         if row_item.has_vault_copy {
                             actions = actions.push(
-                                button(text("Move to…").size(11))
+                                button(text("Move to Folder").size(11).color(p.text_primary))
                                     .padding([5, 10])
                                     .style(chip_button(p))
                                     .on_press(Message::SaveAs {
@@ -1140,54 +1179,37 @@ impl QuickTransferApp {
 
                     column![
                         row![
-                            container(text(m.kind.as_str().to_uppercase()).size(10))
-                                .padding([2, 7])
-                                .style(badge_style(p.accent_soft, p.accent)),
-                            text(size_lbl).size(11).color(if is_self {
-                                iced::Color::from_rgba8(255, 255, 255, 0.8)
-                            } else {
-                                p.text_muted
-                            }),
+                            container(
+                                text(m.kind.as_str().to_uppercase())
+                                    .size(10)
+                                    .color(p.accent),
+                            )
+                            .padding([2, 7])
+                            .style(badge_style(p.accent_soft, p.accent)),
+                            text(size_lbl).size(11).color(txt_muted),
                         ]
                         .spacing(8)
                         .align_y(Alignment::Center),
-                        text(fname).size(15),
-                        text(format!(
-                            "{loc_lbl}{}",
-                            if row_item.export_count > 0 {
-                                format!(" · {} export(s)", row_item.export_count)
-                            } else {
-                                String::new()
-                            }
-                        ))
-                        .size(11)
-                        .color(if is_self {
-                            iced::Color::from_rgba8(255, 255, 255, 0.72)
-                        } else {
-                            p.text_muted
-                        }),
+                        text(fname).size(15).color(txt_primary),
+                        text(loc_lbl).size(11).color(txt_muted),
                         actions,
                     ]
                     .spacing(6)
                     .into()
                 } else {
                     column![
-                        text(m.body.clone()).size(14),
+                        text(m.body.clone()).size(14).color(txt_primary),
                         text(format!("{:?}", m.delivery_status))
                             .size(10)
-                            .color(if is_self {
-                                iced::Color::from_rgba8(255, 255, 255, 0.65)
-                            } else {
-                                p.text_muted
-                            }),
+                            .color(txt_muted),
                     ]
                     .spacing(3)
                     .into()
                 };
 
-                let bubble = container(bubble_content)
+                let bubble = container(content)
                     .max_width(520)
-                    .padding([11, 14])
+                    .padding([12, 14])
                     .style(bubble_style(p, is_self));
 
                 let aligned = if is_self {
@@ -1199,7 +1221,6 @@ impl QuickTransferApp {
             }
         }
 
-        // Optional live transfer bar.
         let mut active_col = Column::new().spacing(6);
         for t in self.active_transfers.values() {
             let frac = if t.total == 0 {
@@ -1214,9 +1235,13 @@ impl QuickTransferApp {
                             text(t.rel_path.clone()).size(12).color(p.text_primary),
                             horizontal_space(),
                             text(format!(
-                                "{:.0}% · {}",
+                                "{:.0}%{}",
                                 frac * 100.0,
-                                format_speed(t.speed_bps)
+                                if t.speed_bps > 0.0 {
+                                    format!(" · {}", format_speed(t.speed_bps))
+                                } else {
+                                    String::new()
+                                }
                             ))
                             .size(12)
                             .color(p.accent),
@@ -1232,20 +1257,20 @@ impl QuickTransferApp {
 
         let composer = container(
             row![
-                button(text("+ File").size(12))
+                button(text("File").size(12).color(p.text_primary))
                     .padding([9, 12])
                     .style(chip_button(p))
                     .on_press(Message::PickAndSendFile),
-                button(text("+ Folder").size(12))
+                button(text("Folder").size(12).color(p.text_primary))
                     .padding([9, 12])
                     .style(chip_button(p))
                     .on_press(Message::PickAndSendFolder),
-                text_input("Type a message or paste a link…", &self.composer)
+                text_input("Type a message…", &self.composer)
                     .padding([10, 12])
                     .style(input_style(p))
                     .on_input(Message::ComposerChanged)
                     .on_submit(Message::SendChat),
-                button(text("Send").size(13))
+                button(text("Send").size(13).color(p.text_on_accent))
                     .padding([10, 18])
                     .style(primary_button(p))
                     .on_press(Message::SendChat),
@@ -1267,47 +1292,58 @@ impl QuickTransferApp {
         .into()
     }
 
-    fn view_pair(&self, p: Palette) -> Element<'_, Message> {
+    fn view_connect(&self, p: Palette) -> Element<'_, Message> {
         let pin = self
             .current_qr
             .as_ref()
             .map(|q| q.one_time_pin.clone())
             .unwrap_or_else(|| "------".into());
         let ips = list_lan_ipv4_strings();
-        let port = self.engine.as_ref().map(|e| e.bound_addr.port()).unwrap_or(DEFAULT_PORT);
+        let port = self
+            .engine
+            .as_ref()
+            .map(|e| e.bound_addr.port())
+            .unwrap_or(DEFAULT_PORT);
 
         let qr_widget: Element<'_, Message> = if !self.current_qr_uri.is_empty() {
             container(
                 canvas(QrCanvas {
                     payload: self.current_qr_uri.clone(),
                 })
-                .width(210)
-                .height(210),
+                .width(200)
+                .height(200),
             )
             .padding(10)
             .style(card_style(p))
             .into()
         } else {
-            text("Starting TLS identity…").color(p.text_muted).into()
+            text("Waiting for storage folder…").color(p.text_muted).into()
         };
 
         let left = container(
             column![
-                text("Share This Device").size(20).color(p.text_primary),
-                text("Scan with QuickTransfer on Android or paste the URI on another PC.")
+                text("Scan on Your Phone").size(19).color(p.text_primary),
+                text("Open QuickTransfer on your phone or another PC to connect instantly.")
                     .size(13)
                     .color(p.text_muted),
                 qr_widget,
-                text(format!("6-Digit PIN:  {pin}")).size(22).color(p.accent),
-                text(format!("LAN: {} · Port {port}", if ips.is_empty() { "No IPv4".into() } else { ips.join(", ") }))
-                    .size(12)
-                    .color(p.text_muted),
+                text(format!("Code: {pin}")).size(24).color(p.accent),
+                text(format!(
+                    "{} · Port {port}",
+                    if ips.is_empty() {
+                        "Connect to Wi-Fi".into()
+                    } else {
+                        ips.join(", ")
+                    }
+                ))
+                .size(12)
+                .color(p.text_muted),
                 row![
-                    button(text("Copy Pairing URI").size(12))
+                    button(text("Copy Link").size(12).color(p.text_on_accent))
                         .padding([8, 14])
                         .style(primary_button(p))
                         .on_press(Message::CopyQrUri),
-                    button(text("New PIN").size(12))
+                    button(text("New Code").size(12).color(p.text_primary))
                         .padding([8, 14])
                         .style(chip_button(p))
                         .on_press(Message::RefreshQr),
@@ -1323,31 +1359,33 @@ impl QuickTransferApp {
 
         let right = container(
             column![
-                text("Connect to Another Device").size(20).color(p.text_primary),
-                text("Option A — Manual IP:PORT + 6-digit PIN").size(13).color(p.text_muted),
+                text("Enter a Code").size(19).color(p.text_primary),
+                text("Type the address and 6-digit code shown on the other screen.")
+                    .size(13)
+                    .color(p.text_muted),
                 text_input("192.168.1.42:53318", &self.pair_addr_input)
                     .padding([10, 12])
                     .style(input_style(p))
                     .on_input(Message::PairAddrChanged),
-                text_input("6-digit PIN", &self.pair_pin_input)
+                text_input("6-digit code", &self.pair_pin_input)
                     .padding([10, 12])
                     .style(input_style(p))
                     .on_input(Message::PairPinChanged)
                     .on_submit(Message::SubmitPairManual),
-                button(text("Pair with PIN").size(13))
+                button(text("Connect").size(13).color(p.text_on_accent))
                     .padding([10, 18])
                     .style(primary_button(p))
                     .on_press(Message::SubmitPairManual),
                 vertical_space().height(12),
-                text("Option B — Paste Pairing URI").size(13).color(p.text_muted),
+                text("Or paste a connect link").size(13).color(p.text_muted),
                 text_input("quicktransfer://pair?data=...", &self.pair_uri_input)
                     .padding([10, 12])
                     .style(input_style(p))
                     .on_input(Message::PairUriChanged)
                     .on_submit(Message::SubmitPairUri),
-                button(text("Pair from URI").size(13))
-                    .padding([10, 18])
-                    .style(subtle_button(p, false))
+                button(text("Connect via Link").size(13).color(p.text_primary))
+                    .padding([9, 16])
+                    .style(chip_button(p))
                     .on_press(Message::SubmitPairUri),
             ]
             .spacing(10),
@@ -1357,19 +1395,81 @@ impl QuickTransferApp {
         .style(card_style(p));
 
         column![
-            text("Pair & Trust Devices").size(24).color(p.text_primary),
+            text("Connect Device").size(24).color(p.text_primary),
             row![left, right].spacing(18),
         ]
         .spacing(16)
         .into()
     }
 
-    fn view_vault(&self, p: Palette) -> Element<'_, Message> {
-        let vault_path = self
-            .engine
-            .as_ref()
-            .map(|e| e.vault.root().display().to_string())
-            .unwrap_or_default();
+    fn view_my_files(&self, p: Palette) -> Element<'_, Message> {
+        let mut top_cards = Column::new().spacing(12);
+
+        if let Some(err) = &self.startup_error {
+            top_cards = top_cards.push(
+                container(
+                    column![
+                        text("Storage Folder Needs Permission")
+                            .size(16)
+                            .color(p.danger),
+                        text(format!("QuickTransfer couldn't write to the default folder ({err}). Pick any folder on your PC to continue."))
+                            .size(13)
+                            .color(p.text_secondary),
+                        button(text("Choose Storage Folder…").size(13).color(p.text_on_accent))
+                            .padding([10, 18])
+                            .style(primary_button(p))
+                            .on_press(Message::PickCustomVaultFolder),
+                    ]
+                    .spacing(10),
+                )
+                .width(Length::Fill)
+                .padding(20)
+                .style(card_style(p)),
+            );
+        } else {
+            let vault_path = self
+                .engine
+                .as_ref()
+                .map(|e| e.vault.root().display().to_string())
+                .unwrap_or_default();
+
+            top_cards = top_cards.push(
+                container(
+                    column![
+                        text(format!("{} free on this drive", format_bytes(self.vault_free_bytes)))
+                            .size(20)
+                            .color(p.success),
+                        text(vault_path).size(12).color(p.text_muted),
+                        row![
+                            button(text("Open Folder").size(12).color(p.text_on_accent))
+                                .padding([8, 14])
+                                .style(primary_button(p))
+                                .on_press(Message::OpenVaultFolder),
+                            button(text("Change Folder…").size(12).color(p.text_primary))
+                                .padding([8, 14])
+                                .style(chip_button(p))
+                                .on_press(Message::PickCustomVaultFolder),
+                            button(text("Free Up Space").size(12).color(p.text_primary))
+                                .padding([8, 14])
+                                .style(chip_button(p))
+                                .on_press(Message::ReclaimVault),
+                            button(text("Clean Temp Files").size(12).color(p.text_primary))
+                                .padding([8, 14])
+                                .style(chip_button(p))
+                                .on_press(Message::CleanupVault),
+                        ]
+                        .spacing(8),
+                        text("Everything you receive is safely kept here. Even when you move a file to another folder, you can still open it right from the chat.")
+                            .size(12)
+                            .color(p.text_muted),
+                    ]
+                    .spacing(10),
+                )
+                .width(Length::Fill)
+                .padding(20)
+                .style(card_style(p)),
+            );
+        }
 
         let mut breakdown = Column::new().spacing(8);
         for t in self.threads.values() {
@@ -1379,7 +1479,7 @@ impl QuickTransferApp {
                         text(t.peer_name.clone()).size(14).color(p.text_primary),
                         horizontal_space(),
                         text(format!(
-                            "{} msgs · {}",
+                            "{} items · {}",
                             t.message_count,
                             format_bytes(t.vault_bytes)
                         ))
@@ -1394,117 +1494,164 @@ impl QuickTransferApp {
         }
 
         column![
-            text("QuickTransfer Vault").size(24).color(p.text_primary),
-            container(
-                column![
-                    text(vault_path).size(13).color(p.text_muted),
-                    text(format!("Free Disk Space: {}", format_bytes(self.vault_free_bytes)))
-                        .size(18)
-                        .color(p.success),
-                    row![
-                        button(text("Open Vault Folder").size(12))
-                            .padding([8, 14])
-                            .style(primary_button(p))
-                            .on_press(Message::OpenVaultFolder),
-                        button(text("Reclaim Exported Copies").size(12))
-                            .padding([8, 14])
-                            .style(chip_button(p))
-                            .on_press(Message::ReclaimVault),
-                        button(text("Clean Stale .part").size(12))
-                            .padding([8, 14])
-                            .style(chip_button(p))
-                            .on_press(Message::CleanupVault),
-                    ]
-                    .spacing(10),
-                    text("Smart Save As keeps files accessible inside chat even after you Move or Reclaim them from the Vault.")
-                        .size(12)
-                        .color(p.text_muted),
-                ]
-                .spacing(10),
-            )
-            .width(Length::Fill)
-            .padding(20)
-            .style(card_style(p)),
-            text("Per-Device Vault Usage").size(16).color(p.text_primary),
+            text("My Files").size(24).color(p.text_primary),
+            top_cards,
+            text("Space by Device").size(15).color(p.text_primary),
             scrollable(breakdown).height(Length::Fill),
         ]
         .spacing(14)
         .into()
     }
 
-    fn view_doctor(&self, p: Palette) -> Element<'_, Message> {
-        let mut checks_col = Column::new().spacing(8);
-        let mut fw_cmd = String::new();
-        let mut tips: Vec<String> = Vec::new();
+    fn view_settings(&self, p: Palette) -> Element<'_, Message> {
+        let appearance_card = container(
+            row![
+                column![
+                    text("Appearance").size(15).color(p.text_primary),
+                    text(if self.is_dark {
+                        "Dark mode is active."
+                    } else {
+                        "Light mode is active."
+                    })
+                    .size(12)
+                    .color(p.text_muted),
+                ]
+                .spacing(2),
+                horizontal_space(),
+                button(
+                    text(if self.is_dark {
+                        "Switch to Light"
+                    } else {
+                        "Switch to Dark"
+                    })
+                    .size(12)
+                    .color(p.text_primary),
+                )
+                .padding([8, 14])
+                .style(chip_button(p))
+                .on_press(Message::ToggleTheme),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(18)
+        .style(card_style(p));
 
-        if let Some(report) = &self.doctor_report {
-            fw_cmd = report.firewall_command.clone();
-            tips = report.fallback_tips.clone();
-            for c in &report.checks {
-                let (tag, col) = match c.status {
-                    CheckStatus::Pass => ("PASS", p.success),
-                    CheckStatus::Warn => ("WARN", p.warning),
-                    CheckStatus::Fail => ("FAIL", p.danger),
-                };
-                checks_col = checks_col.push(
-                    container(
-                        column![
-                            row![
-                                container(text(tag).size(10))
-                                    .padding([3, 8])
-                                    .style(badge_style(
-                                        iced::Color::from_rgba(col.r, col.g, col.b, 0.16),
-                                        col,
-                                    )),
-                                text(c.name.clone()).size(14).color(p.text_primary),
-                                horizontal_space(),
-                                text(c.detail.clone()).size(12).color(p.text_muted),
-                            ]
-                            .spacing(10)
-                            .align_y(Alignment::Center),
-                            text(c.hint.clone().unwrap_or_default()).size(11).color(p.warning),
-                        ]
-                        .spacing(4),
+        let storage_card = container(
+            row![
+                column![
+                    text("Storage Folder").size(15).color(p.text_primary),
+                    text(
+                        self.engine
+                            .as_ref()
+                            .map(|e| e.vault.root().display().to_string())
+                            .unwrap_or_else(|| "Not configured".into())
                     )
-                    .padding([12, 16])
-                    .style(card_style(p)),
+                    .size(12)
+                    .color(p.text_muted),
+                ]
+                .spacing(2),
+                horizontal_space(),
+                button(text("Change…").size(12).color(p.text_primary))
+                    .padding([8, 14])
+                    .style(chip_button(p))
+                    .on_press(Message::PickCustomVaultFolder),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .padding(18)
+        .style(card_style(p));
+
+        let mut adv_col = Column::new().spacing(10).push(
+            row![
+                column![
+                    text("Troubleshoot Connection").size(15).color(p.text_primary),
+                    text("Only needed if devices can't find each other on Wi-Fi.")
+                        .size(12)
+                        .color(p.text_muted),
+                ]
+                .spacing(2),
+                horizontal_space(),
+                button(
+                    text(if self.show_diagnostics {
+                        "Hide Details"
+                    } else {
+                        "Run Check"
+                    })
+                    .size(12)
+                    .color(p.text_primary),
+                )
+                .padding([8, 14])
+                .style(chip_button(p))
+                .on_press(Message::ToggleDiagnostics),
+            ]
+            .align_y(Alignment::Center),
+        );
+
+        if self.show_diagnostics {
+            if let Some(report) = &self.doctor_report {
+                for c in &report.checks {
+                    let (tag, col) = match c.status {
+                        CheckStatus::Pass => ("OK", p.success),
+                        CheckStatus::Warn => ("CHECK", p.warning),
+                        CheckStatus::Fail => ("ISSUE", p.danger),
+                    };
+                    adv_col = adv_col.push(
+                        row![
+                            container(text(tag).size(10).color(col))
+                                .padding([2, 7])
+                                .style(badge_style(
+                                    iced::Color::from_rgba(col.r, col.g, col.b, 0.16),
+                                    col,
+                                )),
+                            text(c.name.clone()).size(13).color(p.text_primary),
+                            horizontal_space(),
+                            text(c.detail.clone()).size(12).color(p.text_muted),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    );
+                }
+                adv_col = adv_col.push(
+                    row![
+                        text(format!("Firewall rule: {}", report.firewall_command))
+                            .size(11)
+                            .color(p.accent),
+                        horizontal_space(),
+                        button(text("Copy").size(11).color(p.text_primary))
+                            .padding([5, 10])
+                            .style(chip_button(p))
+                            .on_press(Message::CopyFirewallCmd),
+                        button(text("Refresh").size(11).color(p.text_primary))
+                            .padding([5, 10])
+                            .style(chip_button(p))
+                            .on_press(Message::RunDoctor),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                );
+            }
+            if let Some(engine) = &self.engine {
+                adv_col = adv_col.push(
+                    text(format!(
+                        "Device ID: {} · Fingerprint: {}",
+                        &engine.identity.device_id[..8.min(engine.identity.device_id.len())],
+                        short_fingerprint(&engine.identity.cert_sha256)
+                    ))
+                    .size(11)
+                    .color(p.text_muted),
                 );
             }
         }
 
-        let mut tips_col = Column::new().spacing(4);
-        for tip in tips {
-            tips_col = tips_col.push(text(format!("• {tip}")).size(12).color(p.text_muted));
-        }
-
         column![
-            row![
-                text("Network Diagnostics (Doctor)").size(24).color(p.text_primary),
-                horizontal_space(),
-                button(text("Re-run").size(12))
-                    .padding([8, 14])
-                    .style(primary_button(p))
-                    .on_press(Message::RunDoctor),
-            ]
-            .align_y(Alignment::Center),
-            checks_col,
-            container(
-                column![
-                    text("Firewall Allow Rule").size(14).color(p.text_primary),
-                    text(fw_cmd).size(12).color(p.accent),
-                    button(text("Copy Firewall Command").size(12))
-                        .padding([7, 12])
-                        .style(chip_button(p))
-                        .on_press(Message::CopyFirewallCmd),
-                ]
-                .spacing(8),
-            )
-            .width(Length::Fill)
-            .padding(16)
-            .style(card_style(p)),
-            container(tips_col)
+            text("Settings").size(24).color(p.text_primary),
+            appearance_card,
+            storage_card,
+            container(adv_col)
                 .width(Length::Fill)
-                .padding(16)
+                .padding(18)
                 .style(card_style(p)),
         ]
         .spacing(12)
