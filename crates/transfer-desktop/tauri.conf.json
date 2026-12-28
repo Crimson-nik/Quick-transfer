@@ -15,14 +15,14 @@
         "create": false,
         "title": "QuickTransfer",
         "decorations": false,
-        "width": 1180,
-        "height": 760,
-        "minWidth": 920,
-        "minHeight": 620,
+        "width": 1220,
+        "height": 780,
+        "minWidth": 940,
+        "minHeight": 640,
         "resizable": true,
         "fullscreen": false,
         "dragDropEnabled": true,
-        "additionalBrowserArgs": "--disable-gpu --disable-gpu-compositing --disable-extensions --disable-background-networking --disable-sync --disable-default-apps --renderer-process-limit=1 --js-flags=--max-old-space-size=32 --disk-cache-size=1048576 --media-cache-size=1048576 --disable-features=CalculateNativeWinOcclusion,Translate,OptimizationHints"
+        "additionalBrowserArgs": "--disable-extensions --disable-background-networking --disable-sync --disable-default-apps --disable-features=CalculateNativeWinOcclusion,Translate,OptimizationHints"
       }
     ],
     "security": {

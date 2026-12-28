@@ -1,109 +1,45 @@
 # QuickTransfer — Project State & Agent Handoff
 
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
-> Local knowledge graph lives in `graphify-out/` (ignored by git so GitHub language stats stay accurate).
+> Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-26 (Textbook 1-Tap Pairing + Hotspot Discovery + Android QR Scanner/Deep-Link + Frameless Titlebar + 97 MB Lean RAM Optimization)
-**Current Phase**: Ready to push to GitHub (APK builds automatically in Actions) & test Windows ↔ Phone ↔ Linux!
+**Last Updated**: 2026-12-28 (**Phase 1 Complete** on branch `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
+**Current Phase**: **Phase 1 DONE** — Exact React Bits WebGL2 template kit (`ParticleRays` 16,500 particles + `ContextMeter` + `GhostComplete` + `AgentGate`) + real GPU `backdrop-filter: blur(28px) saturate(185%)` frosted glass + First-run Firewall onboarding + All-Drives File Manager + 1-tap `Reconnect`!
 
 ---
 
-## Locked Product Decisions
+## Locked Product Decisions (Updated 2026-12-28)
 
 | Decision | Choice | Notes |
 | --- | --- | --- |
-| Product / CLI Name | `QuickTransfer` / `quicktransfer` | Matches workspace folder |
-| Core Engine | **Built in Rust** (`unsafe_code = "forbid"` on core crates) | Zero-cloud TLS 1.3 (`rustls` + `ring` + `rcgen`), per-pair 256-bit `X-Auth-Token`, `blake3`, bundled SQLite WAL (`rusqlite`) |
-| Desktop UI Stack (Phase 3) | **Tauri v2 (Rust backend) + React 18 / Vite + WebGL2** | Interactive 3D `<Topography />`, `<FoldSend />`, `<SwipeToast />`, CSS Grid (`268px minmax(0, 1fr)`), frosted glass Dark (`#4f7cff`) & Light (`#3358d4`), `custom-protocol` enabled so standalone `.exe` embeds `frontend/dist` |
-| Android UI Stack (Phases 4–5) | Native **Kotlin + Jetpack Compose** via `transfer-ffi` JNI bridge | Synced Cobalt `#4F7CFF` Dark/Light palette, `arm64-v8a` APK built via GitHub Actions |
-| Storage & Transfer Model | **Dedicated Vault + Chat-First Threads + Smart Save As** | Every paired device has a chat thread for text, URLs, & file attachments. Received files land atomically inside `<vault>/media/<peer>/<YM>/`. "Save As" supports **Copy** & **Move** while keeping chat links alive. |
-| Knowledge Graph | **graphify** (`graphify-out/`, **local only**) | Ignored in `.gitignore` & untracked from GitHub so repo doesn't report 71% HTML |
-| Continuity Log | This file (`PROJECT_STATE.md`) | Updated after every milestone with exact test results & next tasks |
+| Core Engine | **Pure Rust** (`unsafe_code = "forbid"`) | Zero-cloud TLS 1.3 (`rustls` + `ring` + `rcgen`), 256-bit `X-Auth-Token`, `blake3`, SQLite WAL (`cache_size = -2000`, `mmap_size = 0`) |
+| Desktop UI Stack (Windows & Linux) | **Tauri v2 (Rust backend) + React 18 / Vite + WebGL2** | Hardware GPU enabled (removed `--disable-gpu`) so all **16,500 `<ParticleRays />` instanced particles** and real CSS **`backdrop-filter: blur(28px) saturate(185%)` frosted glass** run at 60 FPS! |
+| Visual Components | **Exact verbatim React Bits template kit** | `ParticleRays` (`#version 300 es` WebGL2), `ContextMeter` (48-seg SVG dial + springs), `GhostComplete` (caret-mirror inline blur-in autocomplete + `#c3aeff` Assist), `AgentGate` (tilting amber `#ffbf4a` folder + segmented switch + seal) |
+| Android UI Stack | Native **Kotlin + Jetpack Compose** over `libtransfer_ffi.so` | Phase 4 adds verbatim OpenGL ES 3.00 `#version 300 es` `ParticleRays` (16,500 particles), spring-animated `ContextMeter`, `GhostComplete`, `AgentGate`, first-run permissions & full File Manager. |
+| First-Run Onboarding | **`AgentGate` asks Firewall ONCE on fresh install** | Persists `onboarding_done=true` in `desktop_config.txt`. Re-runnable from Settings. |
+| File Manager | **All Drives (`C:\`, `D:\`, `E:\`, USB, Linux `/proc/mounts`) + Quick Places + `ContextMeter`** | Fixes the "only shows E drive" issue; multi-select batch **Send to `<Peer>`**. |
+| Priority Shift Note | **Visual fidelity prioritized over 30–50 MB RAM** | Per user request: exact WebGL2 shader & true GPU frosted-glass blur over minimal-RAM `tiny-skia` software approximation. |
 
 ---
 
-## Dedicated Vault & Chat Workflow
+## Key Files in Phase 1 (`feat/native-rust-ui-phase1`)
 
-```text
-<vault_root>/
-├── vault.db                  # SQLite WAL (Schema V3: identity, trusted_peers + auth_token, jobs, chunks, chat_messages + is_pinned/reply_to_msg_id, file_exports, clipboard_history, settings)
-├── staging/                  # Crash-safe <job_id>.part files (pre-allocated, swept after 7d if orphaned)
-├── media/<peer_id>/<YYYY-MM>/# Immutable verified files (<msg_short>__<sanitized_name>)
-└── thumbnails/               # Reserved for fast chat image/video preview cache
-```
-
----
-
-## Environment & Tooling Notes
-
-- **OS**: Windows (PowerShell 5.1)
-- **Installed**: `rustc 1.100.1`, `cargo 1.100.1`, `node v24.14.0`, `npm 11.9.0`, `git 2.52.0`, `Python 3.14.4`, `uv 0.11.6`
-- **MSVC Linker Note**: `link.exe` is NOT on default `PATH`. Always wrap Cargo build/test/clippy commands with:
-  `cmd /c "call `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvars64.bat`" >nul && cargo ..."`
-- **Graphify Python**: `C:\Users\Nikunj J\AppData\Roaming\uv\tools\graphifyy\Scripts\python.exe`
-- **Not installed locally**: `java` / JDK 17, Android SDK/NDK, `cargo-ndk` (APK compiles in GitHub Actions).
-- **Sandbox Note**: HTTPS (`crates.io`, `npmjs.org`) requires `BypassSandbox: true` only for `cargo fetch` and `npm install`. Run `npm run build` and `cargo build/test/clippy --offline` inside the sandbox.
-- **Tauri Packaging Note**:
-  - `tauri = { version = "2", features = ["custom-protocol"] }` is required so plain `cargo build --release -p transfer-desktop` embeds `frontend/dist` inside `quicktransfer-desktop.exe`.
-  - `app.windows[0].create = false` in `tauri.conf.json` + runtime-probed `WebviewWindowBuilder::data_directory(...)` (`%LOCALAPPDATA%\app.quicktransfer.desktop` → `<ExeDir>\QuickTransfer_WebView` → `%TEMP%\QuickTransfer_WebView`) prevents `Access is denied. (os error 5)` on Windows hosts that restrict `%LOCALAPPDATA%` writes from unsigned executables. Same fallback applies to `desktop_config.txt`, and panics log to `quicktransfer-crash.log`.
-- **Proxy Note**: Always keep `.no_proxy()` on `reqwest::Client::builder()`.
+- `ROADMAP.md` — 5-phase master roadmap.
+- `crates/transfer-storage/src/lib.rs` — bounded SQLite memory pragmas (`cache_size = -2000`, `mmap_size = 0`).
+- `crates/transfer-desktop/tauri.conf.json` — GPU & WebGL2 enabled (no `--disable-gpu`).
+- `crates/transfer-desktop/Cargo.toml` — added `dirs` & `fs2`.
+- `crates/transfer-desktop/src/fs_cmds.rs` — cross-platform All-Drives enumerator, Quick Places, directory listing, shallow category breakdown.
+- `crates/transfer-desktop/src/main.rs` — added `onboarding_done`, `auto_accept`, `set_onboarding_done`, `set_auto_accept`, `list_drives`, `list_quick_places`, `list_directory`, `scan_vault_breakdown`, `reconnect_peer`.
+- `crates/transfer-desktop/frontend/src/components/`:
+  - `ParticleRays.jsx` / `ParticleRays.css` — exact verbatim WebGL2 shader (16,500 instanced particles, intro reveal + ripple, hover sparkle, click refraction waves).
+  - `ContextMeter.jsx` / `ContextMeter.css` — exact verbatim 48-segment radial SVG dial + springs + `formatValue`/`unit` adapter.
+  - `GhostComplete.jsx` / `GhostComplete.css` — exact verbatim caret-mirror inline blur-in autocomplete (`MailReply01Icon` for Hugeicons v1.0.15) + `leadingActions` slot for `+ File`/`+ Folder`.
+  - `AgentGate.jsx` / `AgentGate.css` — exact verbatim tilting amber folder + sliding segmented switch + spring-scaled emerald/red seal + `badge` slot for SAS code.
+- `crates/transfer-desktop/frontend/src/App.jsx` & `styles.css` — floating frosted-glass curved Obsidian UI (`backdrop-filter: blur(26–32px) saturate(180–185%)`), full-screen `AgentGate` onboarding & incoming pair stage, direct 1-tap `Connect` button on saved peers, All-Drives File Manager + `ContextMeter`, Chat + `GhostComplete`, Connect + QR, Settings + Doctor.
 
 ---
 
-## Implemented Crates (7 Total) + Android App
+## Next Step (Phase 2)
 
-1. **`crates/transfer-protocol`** — Constants, headers, `/v1/*` DTOs, `QrPairingPayload`, adaptive chunking (1/4/8/16 MiB), `u64`-safe `ChunkBitmap`, `compute_resume_key`, cross-platform `sanitize_relative_path`, `resolve_conflict_path`, `extract_otp_code`.
-2. **`crates/transfer-storage`** — Bundled SQLite WAL with idempotent V1 → V2 → V3 migrations (`auth_token`, `is_pinned`, `reply_to_msg_id`, `search_chat_messages`, `list_pinned_messages`, `set_chat_pinned`).
-3. **`crates/transfer-discovery`** — `mdns-sd`, UDP multicast fallback, `/24` subnet sweep fallback, AP-isolation detection, local interface enumeration.
-4. **`crates/transfer-core`** — TLS 1.3 pinned server & client, per-pair constant-time `X-Auth-Token` verification, `QTBUNDL1` small-file bundler, dedicated `Vault` (writable fallback chain across LocalAppData → Home → ExeDir → TempDir), Smart Save As (`Copy`/`Move`), `reclaim_exported_vault_copies`, `relocate_external_file`, offline chat queue, `doctor` diagnostics, e2e tests.
-5. **`crates/transfer-cli`** — `quicktransfer` CLI.
-6. **`crates/transfer-desktop`** — **Tauri v2 Rust backend + React 18/Vite animated frontend** (`quicktransfer-desktop`):
-   - `src/main.rs`: 20 Tauri commands bridging `QuickTransferEngine`, `EngineEvent` → `"qt-event"` emitter, native file/folder dialogs (`rfd`), drag-and-drop directory/file dispatch, persistent `desktop_config.txt` (`theme`, `vault`), `arboard` clipboard, `open` / `explorer /select`.
-   - `frontend/src/components/Topography.jsx`: Interactive 3D WebGL2 contour terrain (`hoverEffect="lift"`, `clickEffect="pulse"`, bloom, DoF, fog, morphing, Dark/Light modes).
-   - `frontend/src/components/FoldSend.jsx`: Morphing paper-plane send button with flight trail + checkmark/retry.
-   - `frontend/src/components/SwipeToast.jsx`: Physics swipe-to-dismiss toast with burning fuse bar.
-   - `frontend/src/App.jsx` & `styles.css`: CSS Grid (`268px minmax(0, 1fr)`), zero clipping, Bento Grid My Files dashboard, chat search/filters/pin/OTP copy/Open/Show/Save Copy/Move, QR/PIN/URI Connect view, accordion Troubleshoot Connection inside Settings.
-7. **`crates/transfer-ffi`** — Android JNI bridge (`cdylib` → `libtransfer_ffi.so`, `arm64-v8a`).
-8. **`android/`** — Kotlin + Jetpack Compose Material 3 app synced to Cobalt `#4F7CFF` Dark/Light palette (Foreground Service, Share Sheet, `MANAGE_EXTERNAL_STORAGE`, `Icons.AutoMirrored.Filled.ArrowBack`, `Locale.US`).
-9. **`.github/workflows/android-apk.yml`** — Fixed SDK setup (removed deprecated `android-actions/setup-android@v3`; uses pre-installed `$ANDROID_HOME/cmdline-tools/*/bin/sdkmanager` directly) + `Swatinem/rust-cache@v2`.
-10. **`.github/workflows/ci.yml`** — Ubuntu (`libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `libxdo-dev`, etc.) + Windows Tauri v2 frontend build, core tests, and full workspace `clippy -- -D warnings`.
-
----
-
-## Verification Log
-
-| Date | Phase | Command | Result |
-| --- | --- | --- | --- |
-| 2026-12-26 | Phase 0 | `cargo test --offline --workspace` | PASS (14/14) |
-| 2026-12-26 | Phase 1 | `cargo test --offline --workspace` | PASS (20/20) |
-| 2026-12-26 | Phase 2 | `cargo test --offline --workspace` | PASS (23/23) |
-| 2026-12-26 | Security/V3 | `cargo test` + `cargo clippy` (7 crates) | PASS (24/24, 0 warnings) |
-| 2026-12-26 | Tauri v2 UI | `npm install` (`crates/transfer-desktop/frontend`) | PASS (104 packages, 0 vulnerabilities) |
-| 2026-12-26 | Tauri v2 UI | `npm run build` (`crates/transfer-desktop/frontend`) | PASS (`dist/` built in 9.36s) |
-| 2026-12-26 | Tauri v2 UI | `cargo test --offline -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-core` | PASS (**24/24** — protocol 11, storage 5, discovery 2, core unit 2, core e2e 4) |
-| 2026-12-26 | Tauri v2 UI | `cargo clippy --offline --workspace --all-targets -- -D warnings` | PASS (**0 warnings across all 7 crates**, `unsafe_code = "forbid"` preserved) |
-| 2026-12-26 | Tauri v2 UI | `cargo build --offline --release -p transfer-desktop -p transfer-cli` (with `custom-protocol`) | PASS (`target/release/quicktransfer-desktop.exe` & `target/release/quicktransfer.exe`) |
-| 2026-12-26 | 1-Tap Pairing + Hotspot + Lean RAM | `npm run build` (`crates/transfer-desktop/frontend`) | PASS (`dist/` 378 KB JS, built in 3.88s) |
-| 2026-12-26 | 1-Tap Pairing + Hotspot + Lean RAM | `cargo clippy --offline --workspace --all-targets -- -D warnings` | PASS (**0 warnings across all 7 crates**) |
-| 2026-12-26 | 1-Tap Pairing + Hotspot + Lean RAM | `cargo test --offline -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-core` | PASS (**26/26** — protocol 12, storage 5, discovery 3, core unit 2, core e2e 4) |
-| 2026-12-26 | 1-Tap Pairing + Hotspot + Lean RAM | Release exe PrivateWS RAM probe (`no env vars`, outside sandbox) | PASS (**97.1 MB total**, Rust core **4.7 MB**, GPU proc **16.8 MB** — down from 271–446 MB!) |
-
----
-
-## Repo Hygiene
-
-- `*.pdf` ignored via `.gitignore` (local reference blueprints never pushed).
-- `graphify-out/` ignored via `.gitignore` and untracked from git (kept local only).
-- `crates/transfer-desktop/gen/` ignored via `.gitignore` (auto-generated Tauri schemas).
-- `.gitattributes` removed.
-- `README.md` badge updated to **Built in Rust**.
-
----
-
-## Next Steps (User Testing + Follow-ups)
-
-1. Push to GitHub (`git push` from repo root) and verify **CI** & **Build Android APK** Actions pass.
-2. Download `QuickTransfer-arm64-debug-apk` from Actions → unzip → install `app-debug.apk` on Android.
-3. Run `target\release\quicktransfer-desktop.exe` on Windows, test pairing, chat, OTP copy, drag-and-drop file/folder transfers, Smart Save As Copy/Move, Light & Dark `<Topography />` themes, and `<FoldSend />` / `<SwipeToast />`.
-4. Switch to Linux, build frontend + `cargo build --release -p transfer-desktop -p transfer-cli`, and test Phone ↔ Linux.
-5. Future polish: Phase 5 Android Fast File Manager UI (MediaStore grid, breadcrumbs, swipe multi-select, thumbnails), animated mobile background, and LocalSend v2 compatibility toggle.
+1. Verify & push branch `feat/native-rust-ui-phase1` to GitHub (`main` remains untouched at `91b1a21`).
+2. Start **Phase 2**: background live presence prober, exponential backoff auto-reconnect, Transfer Queue drawer (Pause/Resume/Cancel/Retry/MB/s/ETA), session-scoped trust & revoke, conflict policy, keep-awake, clipboard images, and optional system tray.

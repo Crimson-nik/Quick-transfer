@@ -78,6 +78,8 @@ impl Storage {
         self.conn.pragma_update(None, "journal_mode", "WAL")?;
         self.conn.pragma_update(None, "synchronous", "NORMAL")?;
         self.conn.pragma_update(None, "foreign_keys", "ON")?;
+        self.conn.pragma_update(None, "cache_size", -2000)?;
+        self.conn.pragma_update(None, "mmap_size", 0)?;
         self.conn.busy_timeout(std::time::Duration::from_secs(5))?;
 
         let current_version: i64 = self

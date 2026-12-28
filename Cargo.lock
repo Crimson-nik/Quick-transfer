@@ -4850,6 +4850,8 @@ name = "transfer-desktop"
 version = "0.1.0"
 dependencies = [
  "arboard",
+ "dirs 5.0.1",
+ "fs2",
  "open",
  "rfd",
  "serde",

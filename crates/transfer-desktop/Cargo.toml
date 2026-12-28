@@ -18,6 +18,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 arboard.workspace = true
+dirs.workspace = true
+fs2.workspace = true
 open.workspace = true
 rfd.workspace = true
 serde.workspace = true

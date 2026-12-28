@@ -2,6 +2,9 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod fs_cmds;
+
+use fs_cmds::{DirListing, DriveInfo, QuickPlace, StorageBreakdown};
 use serde::Serialize;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -10,7 +13,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindowBuilder};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use transfer_core::{
-    flush_queued_messages, pair_with_payload, pair_with_peer, poll_pair_request,
+    fetch_peer_info, flush_queued_messages, pair_with_payload, pair_with_peer, poll_pair_request,
     request_pair_with_peer, send_clipboard, send_directory, send_file, short_fingerprint,
     DoctorReport, EngineConfig, EngineEvent, QuickTransferEngine, SendOptions, Vault,
 };
@@ -25,6 +28,8 @@ use transfer_storage::{ChatMessage, ChatThreadSummary, ExportMode, TrustedPeer};
 struct DesktopConfig {
     theme: String,
     vault_root: Option<PathBuf>,
+    onboarding_done: bool,
+    auto_accept: bool,
 }
 
 impl Default for DesktopConfig {
@@ -32,6 +37,8 @@ impl Default for DesktopConfig {
         Self {
             theme: "dark".to_owned(),
             vault_root: None,
+            onboarding_done: false,
+            auto_accept: true,
         }
     }
 }
@@ -122,6 +129,8 @@ fn load_config() -> DesktopConfig {
         match k.trim() {
             "theme" if val == "light" || val == "dark" => cfg.theme = val.to_owned(),
             "vault" if !val.is_empty() => cfg.vault_root = Some(PathBuf::from(val)),
+            "onboarding_done" => cfg.onboarding_done = val == "true" || val == "1",
+            "auto_accept" => cfg.auto_accept = val != "false" && val != "0",
             _ => {}
         }
     }
@@ -133,7 +142,10 @@ fn save_config(cfg: &DesktopConfig) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let mut out = format!("theme={}\n", cfg.theme);
+    let mut out = format!(
+        "theme={}\nonboarding_done={}\nauto_accept={}\n",
+        cfg.theme, cfg.onboarding_done, cfg.auto_accept
+    );
     if let Some(vault) = &cfg.vault_root {
         out.push_str(&format!("vault={}\n", vault.display()));
     }
@@ -177,6 +189,8 @@ struct AppSnapshot {
     ready: bool,
     startup_error: Option<String>,
     theme: String,
+    onboarding_done: bool,
+    auto_accept: bool,
     device_name: String,
     device_id: String,
     fingerprint: String,
@@ -465,6 +479,8 @@ fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
             ready: false,
             startup_error,
             theme: cfg.theme,
+            onboarding_done: cfg.onboarding_done,
+            auto_accept: cfg.auto_accept,
             device_name: host_device_name(),
             device_id: String::new(),
             fingerprint: String::new(),
@@ -495,6 +511,8 @@ fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
         ready: true,
         startup_error: None,
         theme: cfg.theme,
+        onboarding_done: cfg.onboarding_done,
+        auto_accept: cfg.auto_accept,
         device_name: engine.identity.display_name.clone(),
         device_id: engine.identity.device_id.clone(),
         fingerprint: short_fingerprint(&engine.identity.cert_sha256),
@@ -1051,6 +1069,81 @@ fn toggle_pin(state: State<'_, AppState>, msg_id: String, pinned: bool) -> Resul
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn set_onboarding_done(state: State<'_, AppState>, done: bool) {
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.onboarding_done = done;
+        save_config(&cfg);
+    }
+}
+
+#[tauri::command]
+fn set_auto_accept(state: State<'_, AppState>, enabled: bool) {
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.auto_accept = enabled;
+        save_config(&cfg);
+    }
+}
+
+#[tauri::command]
+async fn list_drives() -> Vec<DriveInfo> {
+    tokio::task::spawn_blocking(fs_cmds::list_system_drives)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn list_quick_places(state: State<'_, AppState>) -> Vec<QuickPlace> {
+    let vault = state
+        .engine
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|e| e.vault.root().to_path_buf()))
+        .or_else(|| state.config.lock().ok().and_then(|c| c.vault_root.clone()));
+    fs_cmds::list_quick_places(vault.as_deref())
+}
+
+#[tauri::command]
+async fn list_directory(path: String, show_hidden: bool) -> Result<DirListing, String> {
+    tokio::task::spawn_blocking(move || fs_cmds::list_directory(&path, show_hidden))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn scan_vault_breakdown(state: State<'_, AppState>) -> Result<StorageBreakdown, String> {
+    let vault = state
+        .engine
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|e| e.vault.root().to_path_buf()));
+    let Some(root) = vault else {
+        return Ok(StorageBreakdown::default());
+    };
+    tokio::task::spawn_blocking(move || fs_cmds::scan_vault_breakdown(&root))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reconnect_peer(state: State<'_, AppState>, peer_id: String) -> Result<String, String> {
+    let engine = get_engine(&state)?;
+    let peer = find_peer(&engine, &peer_id)?;
+    let addr = resolve_peer_addr(&engine, &peer)?;
+    let (_info, fp) = fetch_peer_info(addr).await.map_err(|e| e.to_string())?;
+    if !fp.eq_ignore_ascii_case(&peer.cert_sha256) {
+        return Err("Device certificate changed — re-pair once for security.".to_owned());
+    }
+    if let Ok(store) = engine.storage.lock() {
+        let mut updated = peer.clone();
+        updated.last_ip = Some(addr.ip().to_string());
+        updated.last_port = Some(addr.port());
+        let _ = store.upsert_peer(&updated);
+    }
+    let _ = flush_queued_messages(&engine.identity, &engine.storage, &peer, addr).await;
+    Ok(addr.to_string())
+}
+
 fn install_crash_logger() {
     let log_dir = std::env::current_exe()
         .ok()
@@ -1145,6 +1238,13 @@ fn main() {
             cleanup_vault,
             run_doctor,
             toggle_pin,
+            set_onboarding_done,
+            set_auto_accept,
+            list_drives,
+            list_quick_places,
+            list_directory,
+            scan_vault_breakdown,
+            reconnect_peer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuickTransfer Desktop");
