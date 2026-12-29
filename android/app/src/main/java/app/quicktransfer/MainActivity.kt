@@ -857,6 +857,11 @@ fun QuickTransferScreen(
         )
     }
 
+    val bgBrush = QuickTransferThemes.backgroundBrush(tokens, themeMaterial)
+    val cardBorderColor = QuickTransferThemes.borderColor(tokens, themeMaterial, isDark)
+    val navBgColor = QuickTransferThemes.navColor(tokens, themeMaterial, isDark)
+    val glassBorder = BorderStroke(1.dp, cardBorderColor)
+
     // Unpair Confirmation Modal
     val unpairTarget = confirmUnpairPeer
     if (unpairTarget != null) {
@@ -1020,11 +1025,6 @@ fun QuickTransferScreen(
             onDismiss = { showTransfers = false },
         )
     }
-
-    val bgBrush = QuickTransferThemes.backgroundBrush(tokens, themeMaterial)
-    val cardBorderColor = QuickTransferThemes.borderColor(tokens, themeMaterial, isDark)
-    val navBgColor = QuickTransferThemes.navColor(tokens, themeMaterial, isDark)
-    val glassBorder = BorderStroke(1.dp, cardBorderColor)
 
     Scaffold(
         containerColor = Color.Transparent,
