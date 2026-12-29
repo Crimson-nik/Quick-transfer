@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-29 (**Phase 2 + Real-Device QA Fixes & Phase 3a Complete** on branch `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
-**Current Phase**: **Phase 2 & 3a DONE** — Fixed PowerShell `NetSecurity` firewall elevation/verification, sorted Vault & Android Downloads by format (`Images/`, `Videos/`, `Documents/`, `Audio/`, `Archives/`, `Apps/`, `Other/`), fixed PC `Open`/`Show` (`raw_arg` Explorer quoting & normalized paths), live peer `Online/Offline` + latency probing + DHCP IP auto-refresh, live transfer progress bar with `MB/s` + `ETA` + `Sent`/`Received` badges on **both PC & Android**, Android **All Files Access** live `ON_RESUME` status (`Granted` pill), persistent CI signing keystore + auto-versioned APK (`QuickTransfer-v0.2.<run>-arm64.apk`), matching QT adaptive vector logo on Android, `scripts/trust-local-build.ps1`, master tracker `REQUIREMENTS.md`, and updated `graphify-out/`!
+**Last Updated**: 2026-12-29 (**Android Crash Fix, Firewall `os error 5` Fix, & `update.json` Auto-Updater Complete** on branch `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
+**Current Phase**: **Phase 3a + Critical Fixes DONE** — Fixed Android post-pair/2s crash (`tokio::time::timeout` moved inside `rt().block_on(async move { ... })` + `jni_guard` `catch_unwind`), fixed PC Firewall `os error 5` (writable config dir instead of restricted `%TEMP%`), added rolling `android-latest` GitHub Release with `update.json` + Android `UpdateChecker.kt` (`Check for Updates`, SHA-256 verification, `FileProvider` in-place installer), updated `REQUIREMENTS.md` and `graphify-out/` (`1,212 nodes, 2,729 edges, 58 communities`).
 
 ---
 

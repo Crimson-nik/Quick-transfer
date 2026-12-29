@@ -1066,7 +1066,12 @@ fn allow_firewall() -> Result<String, String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let tmp_dir = std::env::temp_dir();
+        let cfg_path = config_file_path();
+        let tmp_dir = cfg_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+        let _ = std::fs::create_dir_all(&tmp_dir);
         let ps_path = tmp_dir.join("qt_allow_firewall.ps1");
         let err_path = tmp_dir.join("qt_allow_firewall.err");
         let _ = std::fs::remove_file(&err_path);

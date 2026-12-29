@@ -47,6 +47,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -263,6 +264,12 @@ fun QuickTransferScreen(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true,
         )
     }
+    val (appVersionCode, appVersionName) = remember { UpdateChecker.currentVersion(activity) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var updateStatus by remember { mutableStateOf("v$appVersionName (build $appVersionCode)") }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableFloatStateOf(0f) }
     var localIps by remember { mutableStateOf<List<String>>(emptyList()) }
 
     DisposableEffect(activity) {
@@ -561,59 +568,90 @@ fun QuickTransferScreen(
     // Live peer Online / Offline & latency prober (auto-refreshes DHCP IP in Rust SQLite)
     LaunchedEffect(engineReady, peers) {
         while (engineReady && peers.isNotEmpty()) {
-            val onlineNext = peerOnlineMap.toMutableMap()
-            val latencyNext = peerLatencyMap.toMutableMap()
-            for (p in peers) {
-                val res = QuickTransferBridge.checkPeerOnline(p.deviceId)
-                runCatching {
-                    val obj = JSONObject(res)
-                    if (obj.optBoolean("ok")) {
-                        val d = obj.getJSONObject("data")
-                        val isOn = d.optBoolean("online", false)
-                        onlineNext[p.deviceId] = isOn
-                        latencyNext[p.deviceId] = if (isOn && d.has("latency_ms")) d.optLong("latency_ms") else null
+            try {
+                val onlineNext = peerOnlineMap.toMutableMap()
+                val latencyNext = peerLatencyMap.toMutableMap()
+                for (p in peers) {
+                    val res = QuickTransferBridge.checkPeerOnline(p.deviceId)
+                    runCatching {
+                        val obj = JSONObject(res)
+                        if (obj.optBoolean("ok")) {
+                            val d = obj.getJSONObject("data")
+                            val isOn = d.optBoolean("online", false)
+                            onlineNext[p.deviceId] = isOn
+                            latencyNext[p.deviceId] = if (isOn && d.has("latency_ms")) d.optLong("latency_ms") else null
+                        }
                     }
                 }
+                peerOnlineMap = onlineNext
+                peerLatencyMap = latencyNext
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Never crash UI loop on transient network/JNI errors
             }
-            peerOnlineMap = onlineNext
-            peerLatencyMap = latencyNext
             delay(5000)
+        }
+    }
+
+    // Silent update check once on startup (reads update.json from android-latest release)
+    LaunchedEffect(engineReady) {
+        if (!engineReady) return@LaunchedEffect
+        delay(2500)
+        when (val result = UpdateChecker.checkForUpdate(activity)) {
+            is UpdateCheckResult.Available -> {
+                availableUpdate = result.info
+                updateStatus = "Update available: v${result.info.versionName}"
+            }
+            is UpdateCheckResult.UpToDate -> {
+                updateStatus = "Up to date (v${result.currentVersionName})"
+            }
+            is UpdateCheckResult.Failed -> {
+                // Keep quiet on startup if offline
+            }
         }
     }
 
     // Live transfer progress + speed (MB/s) + ETA poller
     LaunchedEffect(engineReady, selectedPeer) {
         while (engineReady) {
-            val raw = QuickTransferBridge.pollTransferProgress()
-            runCatching {
-                val obj = JSONObject(raw)
-                if (obj.optBoolean("ok")) {
-                    val arr = obj.optJSONArray("data") ?: JSONArray()
-                    val parsed = buildList {
-                        for (i in 0 until arr.length()) {
-                            val it = arr.getJSONObject(i)
-                            add(
-                                TransferProgressState(
-                                    jobId = it.optString("job_id"),
-                                    peerId = it.optString("peer_id"),
-                                    direction = it.optString("direction", "send"),
-                                    filename = it.optString("filename", "file"),
-                                    bytesDone = it.optLong("bytes_done", 0L),
-                                    totalBytes = it.optLong("total_bytes", 0L),
-                                    bytesPerSec = it.optDouble("bytes_per_sec", 0.0),
-                                    etaSecs = it.optLong("eta_secs", 0L),
-                                    done = it.optBoolean("done", false),
-                                ),
-                            )
+            var hasActive = false
+            try {
+                val raw = QuickTransferBridge.pollTransferProgress()
+                runCatching {
+                    val obj = JSONObject(raw)
+                    if (obj.optBoolean("ok")) {
+                        val arr = obj.optJSONArray("data") ?: JSONArray()
+                        val parsed = buildList {
+                            for (i in 0 until arr.length()) {
+                                val it = arr.getJSONObject(i)
+                                add(
+                                    TransferProgressState(
+                                        jobId = it.optString("job_id"),
+                                        peerId = it.optString("peer_id"),
+                                        direction = it.optString("direction", "send"),
+                                        filename = it.optString("filename", "file"),
+                                        bytesDone = it.optLong("bytes_done", 0L),
+                                        totalBytes = it.optLong("total_bytes", 0L),
+                                        bytesPerSec = it.optDouble("bytes_per_sec", 0.0),
+                                        etaSecs = it.optLong("eta_secs", 0L),
+                                        done = it.optBoolean("done", false),
+                                    ),
+                                )
+                            }
+                        }
+                        hasActive = parsed.isNotEmpty()
+                        activeTransfers = parsed
+                        if (parsed.any { it.done } && selectedPeer != null) {
+                            refreshMessages(selectedPeer!!.deviceId)
                         }
                     }
-                    activeTransfers = parsed
-                    if (parsed.any { it.done } && selectedPeer != null) {
-                        refreshMessages(selectedPeer!!.deviceId)
-                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
             }
-            delay(if (activeTransfers.isNotEmpty()) 250 else 900)
+            delay(if (hasActive) 250 else 900)
         }
     }
 
@@ -994,6 +1032,45 @@ fun QuickTransferScreen(
                 }
             } else {
                 // Inline status / error banner visible on ALL tabs (especially Connect!)
+                val updBanner = availableUpdate
+                if (updBanner != null && tab != 2) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = tokens.accent.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Update available: v${updBanner.versionName}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                if (updBanner.notes.isNotBlank()) {
+                                    Text(updBanner.notes, style = MaterialTheme.typography.bodySmall, color = tokens.muted, maxLines = 1)
+                                }
+                            }
+                            Button(
+                                enabled = !isDownloadingUpdate,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                onClick = {
+                                    scope.launch {
+                                        isDownloadingUpdate = true
+                                        updateDownloadProgress = 0f
+                                        val res = UpdateChecker.downloadAndInstall(activity, updBanner) { frac ->
+                                            updateDownloadProgress = frac
+                                        }
+                                        isDownloadingUpdate = false
+                                        res.onSuccess { setStatus(it) }
+                                            .onFailure { setStatus(it.message ?: "Update failed", error = true) }
+                                    }
+                                },
+                            ) { Text(if (isDownloadingUpdate) "${(updateDownloadProgress * 100).toInt()}%" else "Update") }
+                        }
+                    }
+                }
+
                 if (statusText.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1397,6 +1474,75 @@ fun QuickTransferScreen(
                                     }
                                 }
                             }
+                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("App Updates", fontWeight = FontWeight.SemiBold)
+                                            Text(updateStatus, style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+                                        }
+                                        OutlinedButton(
+                                            enabled = !isCheckingUpdate && !isDownloadingUpdate,
+                                            onClick = {
+                                                scope.launch {
+                                                    isCheckingUpdate = true
+                                                    updateStatus = "Checking for updates…"
+                                                    when (val r = UpdateChecker.checkForUpdate(activity)) {
+                                                        is UpdateCheckResult.Available -> {
+                                                            availableUpdate = r.info
+                                                            updateStatus = "New version v${r.info.versionName} ready to install!"
+                                                        }
+                                                        is UpdateCheckResult.UpToDate -> {
+                                                            availableUpdate = null
+                                                            updateStatus = "You're on the latest version (v${r.currentVersionName})."
+                                                        }
+                                                        is UpdateCheckResult.Failed -> {
+                                                            updateStatus = r.message
+                                                        }
+                                                    }
+                                                    isCheckingUpdate = false
+                                                }
+                                            },
+                                        ) { Text(if (isCheckingUpdate) "Checking…" else "Check") }
+                                    }
+                                    val upd = availableUpdate
+                                    if (upd != null) {
+                                        if (upd.notes.isNotBlank()) {
+                                            Text(upd.notes, style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+                                        }
+                                        if (isDownloadingUpdate) {
+                                            LinearProgressIndicator(
+                                                progress = { updateDownloadProgress },
+                                                color = tokens.accent,
+                                                trackColor = cardBorderColor,
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                                            )
+                                        }
+                                        Button(
+                                            enabled = !isDownloadingUpdate,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                scope.launch {
+                                                    isDownloadingUpdate = true
+                                                    updateDownloadProgress = 0f
+                                                    val res = UpdateChecker.downloadAndInstall(activity, upd) { frac ->
+                                                        updateDownloadProgress = frac
+                                                    }
+                                                    isDownloadingUpdate = false
+                                                    res.onSuccess { updateStatus = it; setStatus(it) }
+                                                        .onFailure { updateStatus = it.message ?: "Update failed"; setStatus(updateStatus, error = true) }
+                                                }
+                                            },
+                                        ) {
+                                            Text(
+                                                if (isDownloadingUpdate) "Downloading… ${(updateDownloadProgress * 100).toInt()}%"
+                                                else "Download & Install v${upd.versionName}",
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {

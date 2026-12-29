@@ -181,6 +181,14 @@ fn to_jstring(env: &mut JNIEnv, s: &str) -> jstring {
         .unwrap_or(std::ptr::null_mut())
 }
 
+fn jni_guard(env: &mut JNIEnv, f: impl FnOnce(&mut JNIEnv) -> String) -> jstring {
+    let out = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(env))) {
+        Ok(s) => s,
+        Err(_) => json_err("Internal engine error (recovered safely without crashing)."),
+    };
+    to_jstring(env, &out)
+}
+
 fn get_str(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
     env.get_string(s)
         .map(Into::into)
@@ -716,15 +724,17 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativePollTran
     mut env: JNIEnv,
     _class: JClass,
 ) -> jstring {
-    let now = Instant::now();
-    let items: Vec<TransferProgressItem> = progress_map()
-        .lock()
-        .map(|mut map| {
-            map.retain(|_, v| !v.done || now.duration_since(v.updated_at) < Duration::from_secs(3));
-            map.values().cloned().collect()
-        })
-        .unwrap_or_default();
-    to_jstring(&mut env, &json_ok(items))
+    jni_guard(&mut env, |_| {
+        let now = Instant::now();
+        let items: Vec<TransferProgressItem> = progress_map()
+            .lock()
+            .map(|mut map| {
+                map.retain(|_, v| !v.done || now.duration_since(v.updated_at) < Duration::from_secs(3));
+                map.values().cloned().collect()
+            })
+            .unwrap_or_default();
+        json_ok(items)
+    })
 }
 
 #[no_mangle]
@@ -733,50 +743,55 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeCheckPee
     _class: JClass,
     peer_id: JString,
 ) -> jstring {
-    let pid = match get_str(&mut env, &peer_id) {
-        Ok(s) => s,
-        Err(e) => return to_jstring(&mut env, &json_err(e)),
-    };
-    let out = match get_engine().and_then(|e| Ok((find_peer(&e, &pid)?, e))) {
-        Ok((peer, engine)) => {
-            let discovered = engine.discovered_peers();
-            let candidate = discovered
-                .iter()
-                .find(|d| d.device_id == peer.device_id)
-                .map(|d| SocketAddr::new(d.ip, d.port))
-                .or_else(|| peer_addr(&peer).ok());
-            match candidate {
-                Some(addr) => {
-                    let t0 = Instant::now();
-                    let res = rt().block_on(tokio::time::timeout(
-                        Duration::from_millis(2200),
-                        fetch_peer_info(addr),
-                    ));
-                    match res {
-                        Ok(Ok((_info, fp))) if fp.eq_ignore_ascii_case(&peer.cert_sha256) => {
-                            let ms = t0.elapsed().as_millis() as u64;
-                            if let Ok(store) = engine.storage.lock() {
-                                let mut updated = peer.clone();
-                                updated.last_ip = Some(addr.ip().to_string());
-                                updated.last_port = Some(addr.port());
-                                let _ = store.upsert_peer(&updated);
+    jni_guard(&mut env, |env| {
+        let pid = match get_str(env, &peer_id) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        match get_engine().and_then(|e| Ok((find_peer(&e, &pid)?, e))) {
+            Ok((peer, engine)) => {
+                let discovered = engine.discovered_peers();
+                let candidate = discovered
+                    .iter()
+                    .find(|d| d.device_id == peer.device_id)
+                    .map(|d| SocketAddr::new(d.ip, d.port))
+                    .or_else(|| peer_addr(&peer).ok());
+                match candidate {
+                    Some(addr) => {
+                        let t0 = Instant::now();
+                        // CRITICAL: create tokio::time::timeout INSIDE async block so the Tokio reactor is active!
+                        let res = rt().block_on(async move {
+                            tokio::time::timeout(
+                                Duration::from_millis(2200),
+                                fetch_peer_info(addr),
+                            )
+                            .await
+                        });
+                        match res {
+                            Ok(Ok((_info, fp))) if fp.eq_ignore_ascii_case(&peer.cert_sha256) => {
+                                let ms = t0.elapsed().as_millis() as u64;
+                                if let Ok(store) = engine.storage.lock() {
+                                    let mut updated = peer.clone();
+                                    updated.last_ip = Some(addr.ip().to_string());
+                                    updated.last_port = Some(addr.port());
+                                    let _ = store.upsert_peer(&updated);
+                                }
+                                json_ok(serde_json::json!({
+                                    "online": true,
+                                    "latency_ms": ms,
+                                    "ip": addr.ip().to_string(),
+                                    "port": addr.port(),
+                                }))
                             }
-                            json_ok(serde_json::json!({
-                                "online": true,
-                                "latency_ms": ms,
-                                "ip": addr.ip().to_string(),
-                                "port": addr.port(),
-                            }))
+                            _ => json_ok(serde_json::json!({ "online": false })),
                         }
-                        _ => json_ok(serde_json::json!({ "online": false })),
                     }
+                    None => json_ok(serde_json::json!({ "online": false })),
                 }
-                None => json_ok(serde_json::json!({ "online": false })),
             }
+            Err(e) => json_err(e),
         }
-        Err(e) => json_err(e),
-    };
-    to_jstring(&mut env, &out)
+    })
 }
 
 #[no_mangle]
@@ -785,21 +800,22 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeForgetPe
     _class: JClass,
     peer_id: JString,
 ) -> jstring {
-    let pid = match get_str(&mut env, &peer_id) {
-        Ok(s) => s,
-        Err(e) => return to_jstring(&mut env, &json_err(e)),
-    };
-    let out = match get_engine() {
-        Ok(engine) => match engine.storage.lock() {
-            Ok(store) => match store.remove_peer(&pid) {
-                Ok(removed) => json_ok(removed),
-                Err(e) => json_err(e.to_string()),
+    jni_guard(&mut env, |env| {
+        let pid = match get_str(env, &peer_id) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        match get_engine() {
+            Ok(engine) => match engine.storage.lock() {
+                Ok(store) => match store.remove_peer(&pid) {
+                    Ok(removed) => json_ok(removed),
+                    Err(e) => json_err(e.to_string()),
+                },
+                Err(_) => json_err("Storage busy."),
             },
-            Err(_) => json_err("Storage busy."),
-        },
-        Err(e) => json_err(e),
-    };
-    to_jstring(&mut env, &out)
+            Err(e) => json_err(e),
+        }
+    })
 }
 
 #[no_mangle]
@@ -808,6 +824,8 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeCategory
     _class: JClass,
     filename: JString,
 ) -> jstring {
-    let name = get_str(&mut env, &filename).unwrap_or_default();
-    to_jstring(&mut env, &json_ok(category_folder(&name)))
+    jni_guard(&mut env, |env| {
+        let name = get_str(env, &filename).unwrap_or_default();
+        json_ok(category_folder(&name))
+    })
 }

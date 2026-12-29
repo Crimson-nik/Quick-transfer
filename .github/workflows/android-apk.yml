@@ -17,6 +17,8 @@ jobs:
   build-apk:
     name: Build arm64-v8a Debug APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -96,15 +98,59 @@ jobs:
         working-directory: android
         run: gradle assembleDebug --no-daemon
 
-      - name: Rename APK with version number
+      - name: Rename APK with version number & generate update.json
         shell: bash
         run: |
-          APK_NAME="QuickTransfer-v0.2.${GITHUB_RUN_NUMBER}-arm64.apk"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "android/app/build/outputs/apk/debug/$APK_NAME"
+          VER_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VER_NAME="0.2.${GITHUB_RUN_NUMBER}"
+          APK_NAME="QuickTransfer-v${VER_NAME}-arm64.apk"
+          APK_PATH="android/app/build/outputs/apk/debug/${APK_NAME}"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_PATH"
+          SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          NOTES="$(git log -1 --pretty=%s | sed 's/"/\\"/g')"
+          REPO="${GITHUB_REPOSITORY}"
+          cat > android/app/build/outputs/apk/debug/update.json <<EOF
+          {
+            "versionCode": ${VER_CODE},
+            "versionName": "${VER_NAME}",
+            "apkName": "${APK_NAME}",
+            "apkUrl": "https://github.com/${REPO}/releases/download/android-latest/${APK_NAME}",
+            "sha256": "${SHA256}",
+            "notes": "${NOTES}"
+          }
+          EOF
           echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+          echo "VER_NAME=$VER_NAME" >> "$GITHUB_ENV"
+          cat android/app/build/outputs/apk/debug/update.json
 
       - name: Upload QuickTransfer APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: QuickTransfer-v0.2.${{ github.run_number }}-arm64-apk
-          path: android/app/build/outputs/apk/debug/${{ env.APK_NAME }}
+          path: |
+            android/app/build/outputs/apk/debug/${{ env.APK_NAME }}
+            android/app/build/outputs/apk/debug/update.json
+
+      - name: Publish rolling android-latest GitHub Release (powers in-app Check for Updates)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="android-latest"
+          APK_PATH="android/app/build/outputs/apk/debug/${{ env.APK_NAME }}"
+          JSON_PATH="android/app/build/outputs/apk/debug/update.json"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Replace rolling release assets cleanly so update.json & latest APK always match
+            for ASSET in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
+              gh release delete-asset "$TAG" "$ASSET" -y || true
+            done
+            gh release edit "$TAG" --title "QuickTransfer Android v${{ env.VER_NAME }}" \
+              --notes "Latest automated Android build (v${{ env.VER_NAME }}). Open QuickTransfer Settings → Check for Updates to install in-place." \
+              --target "$GITHUB_SHA" --latest
+            gh release upload "$TAG" "$APK_PATH" "$JSON_PATH" --clobber
+          else
+            gh release create "$TAG" "$APK_PATH" "$JSON_PATH" \
+              --title "QuickTransfer Android v${{ env.VER_NAME }}" \
+              --notes "Latest automated Android build (v${{ env.VER_NAME }}). Open QuickTransfer Settings → Check for Updates to install in-place." \
+              --target "$GITHUB_SHA" --latest
+          fi
