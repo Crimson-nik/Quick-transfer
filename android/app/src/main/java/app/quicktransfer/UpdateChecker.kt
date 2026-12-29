@@ -75,8 +75,8 @@ object UpdateChecker {
                 sha256 = obj.optString("sha256", ""),
                 notes = obj.optString("notes", ""),
             )
-            if (info.apkUrl.isBlank()) {
-                return@withContext UpdateCheckResult.Failed("Invalid update.json (missing apkUrl).")
+            if (!info.apkUrl.startsWith("https://", ignoreCase = true)) {
+                return@withContext UpdateCheckResult.Failed("Insecure update URL rejected (HTTPS required).")
             }
             if (info.versionCode > curCode) {
                 UpdateCheckResult.Available(info)
@@ -105,6 +105,9 @@ object UpdateChecker {
                 return@runCatching "Allow 'Install unknown apps' for QuickTransfer, then tap Install again."
             }
 
+            if (!info.apkUrl.startsWith("https://", ignoreCase = true)) {
+                error("Insecure APK download URL rejected (HTTPS required).")
+            }
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             // Keep cache tidy by removing older downloaded APKs
             dir.listFiles()?.forEach { old -> if (old.isFile) old.delete() }

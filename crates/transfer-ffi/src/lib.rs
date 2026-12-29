@@ -43,6 +43,11 @@ static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static ENGINE: OnceLock<Mutex<Option<Arc<QuickTransferEngine>>>> = OnceLock::new();
 static PROGRESS: OnceLock<Mutex<HashMap<String, TransferProgressItem>>> = OnceLock::new();
 static CANCEL_MAP: OnceLock<Mutex<HashMap<String, CancellationToken>>> = OnceLock::new();
+static CONFLICT_POLICY: OnceLock<Mutex<ConflictPolicy>> = OnceLock::new();
+
+fn conflict_policy_slot() -> &'static Mutex<ConflictPolicy> {
+    CONFLICT_POLICY.get_or_init(|| Mutex::new(ConflictPolicy::AutoRename))
+}
 
 fn cancel_map() -> &'static Mutex<HashMap<String, CancellationToken>> {
     CANCEL_MAP.get_or_init(|| Mutex::new(HashMap::new()))
@@ -623,6 +628,10 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendFile
                 let tracked_job = Arc::new(Mutex::new(None::<String>));
                 let tracked_c = Arc::clone(&tracked_job);
                 let tok_c = cancel_tok.clone();
+                let active_policy = conflict_policy_slot()
+                    .lock()
+                    .map(|g| *g)
+                    .unwrap_or(ConflictPolicy::AutoRename);
                 let res = rt().block_on(send_file(
                     &engine.identity,
                     &engine.storage,
@@ -631,7 +640,7 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendFile
                     &p,
                     None,
                     SendOptions {
-                        conflict_policy: ConflictPolicy::AutoRename,
+                        conflict_policy: active_policy,
                         ..Default::default()
                     },
                     cancel_tok,
@@ -803,23 +812,39 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeCheckPee
                         match res {
                             Ok(Ok((_info, fp))) if fp.eq_ignore_ascii_case(&peer.cert_sha256) => {
                                 let ms = t0.elapsed().as_millis() as u64;
-                                if let Ok(store) = engine.storage.lock() {
-                                    let mut updated = peer.clone();
-                                    updated.last_ip = Some(addr.ip().to_string());
-                                    updated.last_port = Some(addr.port());
-                                    let _ = store.upsert_peer(&updated);
+                                let new_ip = addr.ip().to_string();
+                                let new_port = addr.port();
+                                let now = transfer_storage::now_unix_secs();
+                                let needs_flush = if let Ok(store) = engine.storage.lock() {
+                                    if peer.last_ip.as_deref() != Some(new_ip.as_str())
+                                        || peer.last_port != Some(new_port)
+                                        || now.saturating_sub(peer.last_seen_at) > 60
+                                    {
+                                        let mut updated = peer.clone();
+                                        updated.last_ip = Some(new_ip.clone());
+                                        updated.last_port = Some(new_port);
+                                        updated.last_seen_at = now;
+                                        let _ = store.upsert_peer(&updated);
+                                    }
+                                    store
+                                        .list_queued_messages(&peer.device_id)
+                                        .is_ok_and(|q| !q.is_empty())
+                                } else {
+                                    false
+                                };
+                                if needs_flush {
+                                    let _ = rt().block_on(flush_queued_messages(
+                                        &engine.identity,
+                                        &engine.storage,
+                                        &peer,
+                                        addr,
+                                    ));
                                 }
-                                let _ = rt().block_on(flush_queued_messages(
-                                    &engine.identity,
-                                    &engine.storage,
-                                    &peer,
-                                    addr,
-                                ));
                                 json_ok(serde_json::json!({
                                     "online": true,
                                     "latency_ms": ms,
-                                    "ip": addr.ip().to_string(),
-                                    "port": addr.port(),
+                                    "ip": new_ip,
+                                    "port": new_port,
                                 }))
                             }
                             _ => json_ok(serde_json::json!({ "online": false })),
@@ -956,5 +981,25 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendClip
             },
             Err(e) => json_err(e),
         }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSetConflictPolicy(
+    mut env: JNIEnv,
+    _class: JClass,
+    policy: JString,
+) -> jstring {
+    jni_guard(&mut env, |env| {
+        let raw = get_str(env, &policy).unwrap_or_default();
+        let parsed = match raw.as_str() {
+            "skip" => ConflictPolicy::Skip,
+            "overwrite" => ConflictPolicy::Overwrite,
+            _ => ConflictPolicy::AutoRename,
+        };
+        if let Ok(mut slot) = conflict_policy_slot().lock() {
+            *slot = parsed;
+        }
+        json_ok(raw)
     })
 }

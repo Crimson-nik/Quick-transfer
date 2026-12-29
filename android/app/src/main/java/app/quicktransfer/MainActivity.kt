@@ -2,19 +2,16 @@ package app.quicktransfer
 
 import android.Manifest
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.MediaScannerConnection
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
-import android.provider.MediaStore
 import android.provider.Settings
-import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,6 +24,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,14 +45,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import app.quicktransfer.data.*
+import app.quicktransfer.ui.TransfersDialog
+import app.quicktransfer.util.FileActions
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.CancellationException
@@ -63,81 +65,20 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 // RustyFiles-inspired theme tokens live in ThemeSystem.kt
 
-data class PeerItem(
-    val deviceId: String,
-    val displayName: String,
-    val platform: String,
-    val lastIp: String,
-    val lastPort: Int,
-)
-
-data class DiscoveredItem(
-    val deviceId: String,
-    val displayName: String,
-    val platform: String,
-    val certSha256: String,
-    val ip: String,
-    val port: Int,
-    val source: String,
-)
-
-data class PendingPairItem(
-    val requestId: String,
-    val deviceId: String,
-    val displayName: String,
-    val platform: String,
-    val sasCode: String,
-    val remoteIp: String,
-)
-
-data class OutgoingPairItem(
-    val peerName: String,
-    val addr: String,
-    val pinnedFp: String,
-    val requestId: String,
-    val sasCode: String,
-)
-
-data class ChatItem(
-    val msgId: String,
-    val direction: String,
-    val kind: String,
-    val body: String,
-    val filename: String?,
-    val totalBytes: Long?,
-    val accessiblePath: String?,
-    val deliveryStatus: String = "delivered",
-    val createdAt: Long = 0L,
-)
-
-data class TransferProgressState(
-    val jobId: String,
-    val peerId: String,
-    val direction: String,
-    val filename: String,
-    val bytesDone: Long,
-    val totalBytes: Long,
-    val bytesPerSec: Double,
-    val etaSecs: Long,
-    val done: Boolean,
-)
-
 class MainActivity : ComponentActivity() {
     private val deepLinkState = mutableStateOf<String?>(null)
+    private val sharedUrisState = mutableStateOf<List<Uri>>(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ContextCompat.startForegroundService(this, Intent(this, QuickTransferService::class.java))
 
         deepLinkState.value = extractPairingUri(intent)
-        val sharedUris = extractSharedUris(intent)
+        sharedUrisState.value = extractSharedUris(intent)
         val vaultDir = File(getExternalFilesDir(null) ?: filesDir, "vault").apply { mkdirs() }
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
 
@@ -185,7 +126,8 @@ class MainActivity : ComponentActivity() {
                     activity = this,
                     deviceName = deviceName,
                     vaultDir = vaultDir.absolutePath,
-                    initialSharedUris = sharedUris,
+                    pendingSharedUris = sharedUrisState.value,
+                    onConsumeSharedUris = { sharedUrisState.value = emptyList() },
                     pendingDeepLink = deepLinkState.value,
                     onConsumeDeepLink = { deepLinkState.value = null },
                     isDark = isDark,
@@ -204,6 +146,10 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractPairingUri(intent)?.let { deepLinkState.value = it }
+        val shared = extractSharedUris(intent)
+        if (shared.isNotEmpty()) {
+            sharedUrisState.value = shared
+        }
     }
 
     private fun extractPairingUri(intent: Intent?): String? {
@@ -246,7 +192,8 @@ fun QuickTransferScreen(
     activity: ComponentActivity,
     deviceName: String,
     vaultDir: String,
-    initialSharedUris: List<Uri>,
+    pendingSharedUris: List<Uri>,
+    onConsumeSharedUris: () -> Unit,
     pendingDeepLink: String?,
     onConsumeDeepLink: () -> Unit,
     isDark: Boolean,
@@ -266,6 +213,19 @@ fun QuickTransferScreen(
     var folderEntries by remember { mutableStateOf<List<File>>(emptyList()) }
     var selectedLocalPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
     var folderRefreshTick by remember { mutableIntStateOf(0) }
+    var fileSearch by remember { mutableStateOf("") }
+    var fileSort by remember { mutableStateOf("name") } // name, size, newest
+    var showNewFolderDialog by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
+    var confirmDeleteFile by remember { mutableStateOf<File?>(null) }
+    var showPeerPickerForSend by remember { mutableStateOf(false) }
+    var confirmUnpairPeer by remember { mutableStateOf<PeerItem?>(null) }
+    var showTransfers by remember { mutableStateOf(false) }
+    var transferJobs by remember { mutableStateOf<List<TransferJobItem>>(emptyList()) }
+    val prefs = remember { activity.getSharedPreferences("quicktransfer_prefs", Context.MODE_PRIVATE) }
+    var conflictPolicy by remember {
+        mutableStateOf(prefs.getString("conflict_policy", "auto_rename") ?: "auto_rename")
+    }
     var peers by remember { mutableStateOf<List<PeerItem>>(emptyList()) }
     var discovered by remember { mutableStateOf<List<DiscoveredItem>>(emptyList()) }
     var pendingPairs by remember { mutableStateOf<List<PendingPairItem>>(emptyList()) }
@@ -552,32 +512,80 @@ fun QuickTransferScreen(
         if (granted) launchQrScanner() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
-    fun copyUriToTemp(uri: Uri): File? {
-        return runCatching {
-            val name = activity.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
-            } ?: "shared_file_${System.currentTimeMillis()}"
-            val out = File(activity.cacheDir, name)
-            activity.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(out).use { output -> input.copyTo(output) }
+    fun refreshJobs() {
+        scope.launch {
+            val raw = QuickTransferBridge.listJobs()
+            runCatching {
+                val obj = JSONObject(raw)
+                if (obj.optBoolean("ok")) {
+                    val arr = obj.optJSONArray("data") ?: JSONArray()
+                    transferJobs = buildList {
+                        for (i in 0 until arr.length()) {
+                            val j = arr.getJSONObject(i)
+                            add(
+                                TransferJobItem(
+                                    jobId = j.optString("job_id"),
+                                    peerName = j.optString("peer_name", "Device"),
+                                    direction = j.optString("direction", "recv"),
+                                    relPath = j.optString("rel_path", "file"),
+                                    totalBytes = j.optLong("total_bytes", 0L),
+                                    bytesVerified = j.optLong("bytes_verified", 0L),
+                                    status = j.optString("status", "done"),
+                                ),
+                            )
+                        }
+                    }
+                }
             }
-            out
-        }.getOrNull()
+        }
+    }
+
+    fun sendPathsToPeer(targetPeer: PeerItem, paths: List<String>) {
+        if (paths.isEmpty()) return
+        scope.launch {
+            Toast.makeText(activity, "Sending ${paths.size} item(s) to ${targetPeer.displayName}…", Toast.LENGTH_SHORT).show()
+            var okCount = 0
+            for (fp in paths) {
+                val res = QuickTransferBridge.sendFile(targetPeer.deviceId, fp)
+                if (runCatching { JSONObject(res).optBoolean("ok") }.getOrDefault(false)) {
+                    okCount++
+                }
+            }
+            val msg = if (okCount == paths.size) "Sent $okCount item(s)!" else "Sent $okCount of ${paths.size} item(s)"
+            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            setStatus(msg, error = okCount < paths.size)
+            selectedPeer = targetPeer
+            refreshMessages(targetPeer.deviceId)
+        }
+    }
+
+    fun sendUrisToPeer(targetPeer: PeerItem, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            setStatus("Sending ${uris.size} file(s) to ${targetPeer.displayName}…")
+            var okCount = 0
+            for (u in uris) {
+                val resolved = FileActions.resolveUriForSend(activity, u, hasAllFilesAccess) ?: continue
+                val (file, isTemp) = resolved
+                try {
+                    val res = QuickTransferBridge.sendFile(targetPeer.deviceId, file.absolutePath)
+                    if (runCatching { JSONObject(res).optBoolean("ok") }.getOrDefault(false)) {
+                        okCount++
+                    }
+                } finally {
+                    if (isTemp) file.delete()
+                }
+            }
+            val msg = if (okCount == uris.size) "Sent $okCount file(s)!" else "Sent $okCount of ${uris.size} file(s)"
+            setStatus(msg, error = okCount < uris.size)
+            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+            refreshMessages(targetPeer.deviceId)
+        }
     }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val peer = selectedPeer ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            setStatus("Sending ${uris.size} file(s)…")
-            for (u in uris) {
-                val tmp = copyUriToTemp(u) ?: continue
-                QuickTransferBridge.sendFile(peer.deviceId, tmp.absolutePath)
-                tmp.delete()
-            }
-            setStatus("Sent!")
-            refreshMessages(peer.deviceId)
-        }
+        sendUrisToPeer(peer, uris)
     }
 
     // Boot engine
@@ -588,17 +596,26 @@ fun QuickTransferScreen(
             if (obj.optBoolean("ok")) {
                 listenPort = obj.getJSONObject("data").optInt("port", 53318)
                 engineReady = true
+                QuickTransferBridge.setConflictPolicy(conflictPolicy)
                 setStatus("Ready on Wi-Fi / Hotspot (port $listenPort)")
                 refreshQr()
                 refreshPeers()
                 refreshDiscovered()
                 refreshLocalIps()
-                if (initialSharedUris.isNotEmpty()) {
-                    setStatus("Pick a device to send ${initialSharedUris.size} shared file(s)")
+                if (pendingSharedUris.isNotEmpty()) {
+                    setStatus("Pick a device to send ${pendingSharedUris.size} shared file(s)")
                 }
             } else {
                 setStatus(obj.optString("error", "Could not start engine"), error = true)
             }
+        }
+    }
+
+    LaunchedEffect(engineReady, pendingSharedUris) {
+        if (engineReady && pendingSharedUris.isNotEmpty()) {
+            selectedPeer = null
+            tab = 0
+            setStatus("Ready to send ${pendingSharedUris.size} shared file(s) — tap a device")
         }
     }
 
@@ -668,7 +685,9 @@ fun QuickTransferScreen(
     }
 
     // Live transfer progress + speed (MB/s) + ETA poller
-    LaunchedEffect(engineReady, selectedPeer) {
+    val currentSelectedPeer by rememberUpdatedState(selectedPeer)
+    LaunchedEffect(engineReady) {
+        var lastNotifText = ""
         while (engineReady) {
             var hasActive = false
             try {
@@ -695,10 +714,27 @@ fun QuickTransferScreen(
                                 )
                             }
                         }
-                        hasActive = parsed.isNotEmpty()
+                        val running = parsed.filter { !it.done }
+                        hasActive = running.isNotEmpty()
                         activeTransfers = parsed
-                        if (parsed.any { it.done } && selectedPeer != null) {
-                            refreshMessages(selectedPeer!!.deviceId)
+                        val notifText = if (running.isNotEmpty()) {
+                            val first = running.first()
+                            val pct = if (first.totalBytes > 0L) ((first.bytesDone * 100L) / first.totalBytes).coerceIn(0, 100) else 0
+                            if (running.size == 1) {
+                                "${if (first.direction == "send") "Sending" else "Receiving"} ${first.filename} ($pct%)"
+                            } else {
+                                "${running.size} active transfers · ${first.filename} ($pct%)"
+                            }
+                        } else {
+                            "Ready to send & receive on Wi-Fi"
+                        }
+                        if (notifText != lastNotifText) {
+                            lastNotifText = notifText
+                            QuickTransferService.updateStatus(activity, notifText)
+                        }
+                        val activePeer = currentSelectedPeer
+                        if (parsed.any { it.done } && activePeer != null) {
+                            refreshMessages(activePeer.deviceId)
                         }
                     }
                 }
@@ -821,6 +857,170 @@ fun QuickTransferScreen(
         )
     }
 
+    // Unpair Confirmation Modal
+    val unpairTarget = confirmUnpairPeer
+    if (unpairTarget != null) {
+        AlertDialog(
+            onDismissRequest = { confirmUnpairPeer = null },
+            title = { Text("Unpair ${unpairTarget.displayName}?") },
+            text = { Text("This removes the trusted certificate and pairing token. You will need to pair again to send files.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
+                    onClick = {
+                        confirmUnpairPeer = null
+                        scope.launch {
+                            QuickTransferBridge.forgetPeer(unpairTarget.deviceId)
+                            if (selectedPeer?.deviceId == unpairTarget.deviceId) {
+                                selectedPeer = null
+                            }
+                            setStatus("Removed ${unpairTarget.displayName}")
+                            refreshPeers()
+                        }
+                    },
+                ) { Text("Unpair") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUnpairPeer = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // New Folder Dialog (Files Tab)
+    if (showNewFolderDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewFolderDialog = false },
+            title = { Text("New Folder") },
+            text = {
+                OutlinedTextField(
+                    value = newFolderName,
+                    onValueChange = { newFolderName = it },
+                    label = { Text("Folder name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val name = newFolderName.trim()
+                    if (name.isEmpty() || name.contains('/') || name.contains('\\') || name == "." || name == "..") {
+                        Toast.makeText(activity, "Enter a valid folder name.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val target = File(currentFolder, name)
+                        if (target.mkdir()) {
+                            Toast.makeText(activity, "Created '$name'", Toast.LENGTH_SHORT).show()
+                            showNewFolderDialog = false
+                            newFolderName = ""
+                            folderRefreshTick++
+                        } else {
+                            Toast.makeText(activity, "Could not create folder (check permissions or name).", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // Delete Confirmation Dialog (Files Tab)
+    val deleteTarget = confirmDeleteFile
+    if (deleteTarget != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteFile = null },
+            title = { Text("Delete '${deleteTarget.name}'?") },
+            text = {
+                Text(
+                    if (deleteTarget.isDirectory) "This permanently deletes the folder and everything inside it."
+                    else "This permanently deletes the file from storage.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
+                    onClick = {
+                        confirmDeleteFile = null
+                        val ok = runCatching { deleteTarget.deleteRecursively() }.getOrDefault(false)
+                        if (ok) {
+                            selectedLocalPaths = selectedLocalPaths - deleteTarget.absolutePath
+                            Toast.makeText(activity, "Deleted '${deleteTarget.name}'", Toast.LENGTH_SHORT).show()
+                            folderRefreshTick++
+                        } else {
+                            Toast.makeText(activity, "Could not delete '${deleteTarget.name}'.", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteFile = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // Target Peer Picker for Files Tab Send (when > 1 paired device)
+    if (showPeerPickerForSend) {
+        AlertDialog(
+            onDismissRequest = { showPeerPickerForSend = false },
+            title = { Text("Send ${selectedLocalPaths.size} item(s) to…") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    peers.forEach { p ->
+                        val isOn = peerOnlineMap[p.deviceId] == true
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = tokens.windowBg.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, cardBorderColor),
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                val paths = selectedLocalPaths.toList()
+                                selectedLocalPaths = emptySet()
+                                showPeerPickerForSend = false
+                                sendPathsToPeer(p, paths)
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isOn) Color(0xFF14B87A) else tokens.muted.copy(alpha = 0.5f)),
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(p.displayName, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Text("${p.platform} · ${if (isOn) "Online" else "Offline"}", fontSize = 11.sp, color = tokens.muted)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPeerPickerForSend = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // Transfers History & Active Queue Modal
+    if (showTransfers) {
+        TransfersDialog(
+            tokens = tokens,
+            borderColor = cardBorderColor,
+            liveTransfers = activeTransfers,
+            jobs = transferJobs,
+            onCancelLive = { jobId ->
+                scope.launch {
+                    QuickTransferBridge.cancelTransfer(jobId)
+                    Toast.makeText(activity, "Transfer paused — chunks saved for resume.", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onDismiss = { showTransfers = false },
+        )
+    }
+
     val bgBrush = QuickTransferThemes.backgroundBrush(tokens, themeMaterial)
     val cardBorderColor = QuickTransferThemes.borderColor(tokens, themeMaterial, isDark)
     val navBgColor = QuickTransferThemes.navColor(tokens, themeMaterial, isDark)
@@ -906,14 +1106,7 @@ fun QuickTransferScreen(
                     IconButton(onClick = { refreshMessages(peer.deviceId) }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
-                    IconButton(onClick = {
-                        scope.launch {
-                            QuickTransferBridge.forgetPeer(peer.deviceId)
-                            selectedPeer = null
-                            setStatus("Removed ${peer.displayName}")
-                            refreshPeers()
-                        }
-                    }) {
+                    IconButton(onClick = { confirmUnpairPeer = peer }) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = "Unpair")
                     }
                 }
@@ -936,7 +1129,7 @@ fun QuickTransferScreen(
                                 label = "txProgress",
                             )
                             val pct = (rawFrac * 100f).toInt()
-                            val speedTxt = if (!t.done && t.bytesPerSec > 0) " · ${formatSpeed(t.bytesPerSec)}" else ""
+                            val speedTxt = if (!t.done && t.bytesPerSec > 0) " · ${FileActions.formatSpeed(t.bytesPerSec)}" else ""
                             val etaTxt = if (!t.done && t.etaSecs > 0) " · ${t.etaSecs}s left" else ""
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -988,7 +1181,7 @@ fun QuickTransferScreen(
                                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
                                     )
                                     Text(
-                                        "${formatBytes(t.bytesDone)} / ${formatBytes(t.totalBytes)}$speedTxt$etaTxt",
+                                        "${FileActions.formatBytes(t.bytesDone)} / ${FileActions.formatBytes(t.totalBytes)}$speedTxt$etaTxt",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = tokens.muted,
                                     )
@@ -1005,7 +1198,7 @@ fun QuickTransferScreen(
                     items(messages, key = { it.msgId }) { m ->
                         val isSelf = m.direction == "send"
                         val dirLabel = if (isSelf) "Sent" else "Received"
-                        val timeText = formatClock(m.createdAt)
+                        val timeText = FileActions.formatClock(m.createdAt)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = if (isSelf) Arrangement.End else Arrangement.Start,
@@ -1036,10 +1229,32 @@ fun QuickTransferScreen(
                                             color = (if (isSelf) MaterialTheme.colorScheme.onPrimary else tokens.muted).copy(alpha = 0.78f),
                                         )
                                     }
+                                    val imgPath = m.accessiblePath
+                                    if (m.kind == "image" && imgPath != null) {
+                                        val thumb by produceState<Bitmap?>(initialValue = null, key1 = imgPath) {
+                                            value = FileActions.loadThumbnail(imgPath)
+                                        }
+                                        val bmp = thumb
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = m.filename ?: "Image preview",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 220.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        val err = FileActions.openFile(activity, imgPath, m.filename ?: "image.jpg")
+                                                        if (err != null) Toast.makeText(activity, err, Toast.LENGTH_LONG).show()
+                                                    },
+                                            )
+                                        }
+                                    }
                                     Text(m.filename ?: m.body, fontWeight = if (m.filename != null) FontWeight.SemiBold else FontWeight.Normal)
                                     if (m.totalBytes != null) {
                                         Text(
-                                            formatBytes(m.totalBytes),
+                                            FileActions.formatBytes(m.totalBytes),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = (if (isSelf) MaterialTheme.colorScheme.onPrimary else tokens.muted).copy(alpha = 0.8f),
                                         )
@@ -1049,7 +1264,7 @@ fun QuickTransferScreen(
                                             TextButton(
                                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                                 onClick = {
-                                                    val msg = openLocalFileOnAndroid(activity, m.accessiblePath, m.filename)
+                                                    val msg = FileActions.openFile(activity, m.accessiblePath, m.filename)
                                                     if (msg != null) Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
                                                 },
                                             ) {
@@ -1063,8 +1278,8 @@ fun QuickTransferScreen(
                                                         val category = runCatching {
                                                             JSONObject(catRaw).optString("data", "Other").ifBlank { "Other" }
                                                         }.getOrDefault("Other")
-                                                        val saved = saveFileToPublicDownloads(
-                                                            activity = activity,
+                                                        val saved = FileActions.saveToPublicDownloads(
+                                                            context = activity,
                                                             sourcePath = m.accessiblePath,
                                                             category = category,
                                                             filename = m.filename,
@@ -1191,8 +1406,60 @@ fun QuickTransferScreen(
 
                 when (tab) {
                     0 -> {
-                        Text("QuickTransfer", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(14.dp))
+                        val liveCount = activeTransfers.count { !it.done }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("QuickTransfer", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            OutlinedButton(
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                border = BorderStroke(1.dp, if (liveCount > 0) tokens.accent else cardBorderColor),
+                                onClick = {
+                                    refreshJobs()
+                                    showTransfers = true
+                                },
+                            ) {
+                                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(if (liveCount > 0) "Transfers ($liveCount)" else "Transfers", fontSize = 12.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        if (pendingSharedUris.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = tokens.accent.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "Ready to send ${pendingSharedUris.size} shared file(s) — tap a device below.",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (peers.size == 1) {
+                                            Button(
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                onClick = {
+                                                    val target = peers.first()
+                                                    val uris = pendingSharedUris
+                                                    onConsumeSharedUris()
+                                                    selectedPeer = target
+                                                    sendUrisToPeer(target, uris)
+                                                },
+                                            ) { Text("Send to ${peers.first().displayName}", fontSize = 12.sp) }
+                                        }
+                                        TextButton(onClick = {
+                                            onConsumeSharedUris()
+                                            setStatus("Shared files cleared.")
+                                        }) { Text("Cancel", fontSize = 12.sp) }
+                                    }
+                                }
+                            }
+                        }
                         if (peers.isEmpty()) {
                             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1221,6 +1488,11 @@ fun QuickTransferScreen(
                                         modifier = Modifier.fillMaxWidth().clickable {
                                             selectedPeer = p
                                             refreshMessages(p.deviceId)
+                                            if (pendingSharedUris.isNotEmpty()) {
+                                                val uris = pendingSharedUris
+                                                onConsumeSharedUris()
+                                                sendUrisToPeer(p, uris)
+                                            }
                                         },
                                     ) {
                                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1260,22 +1532,35 @@ fun QuickTransferScreen(
                                 "Internal" to internalRoot,
                             )
                         }
-                        Column(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        val displayedEntries = remember(folderEntries, fileSearch, fileSort) {
+                            val q = fileSearch.trim()
+                            val filtered = if (q.isEmpty()) folderEntries else folderEntries.filter { it.name.contains(q, ignoreCase = true) }
+                            when (fileSort) {
+                                "size" -> filtered.sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { if (it.isDirectory) 0L else it.length() }.thenBy { it.name.lowercase(Locale.US) })
+                                "newest" -> filtered.sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() })
+                                else -> filtered.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Files", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                OutlinedButton(
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    onClick = { showNewFolderDialog = true },
+                                ) {
+                                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Folder", fontSize = 11.5.sp)
+                                }
                                 if (selectedLocalPaths.isNotEmpty() && peers.isNotEmpty()) {
                                     Button(onClick = {
-                                        val targetPeer = peers.first()
-                                        val paths = selectedLocalPaths.toList()
-                                        selectedLocalPaths = emptySet()
-                                        scope.launch {
-                                            Toast.makeText(activity, "Sending ${paths.size} item(s) to ${targetPeer.displayName}…", Toast.LENGTH_SHORT).show()
-                                            for (fp in paths) {
-                                                QuickTransferBridge.sendFile(targetPeer.deviceId, fp)
-                                            }
-                                            Toast.makeText(activity, "Sent ${paths.size} item(s)!", Toast.LENGTH_SHORT).show()
-                                            selectedPeer = targetPeer
-                                            refreshMessages(targetPeer.deviceId)
+                                        if (peers.size == 1) {
+                                            val targetPeer = peers.first()
+                                            val paths = selectedLocalPaths.toList()
+                                            selectedLocalPaths = emptySet()
+                                            sendPathsToPeer(targetPeer, paths)
+                                        } else {
+                                            showPeerPickerForSend = true
                                         }
                                     }) { Text("Send (${selectedLocalPaths.size})") }
                                 }
@@ -1293,8 +1578,30 @@ fun QuickTransferScreen(
                                             dir.mkdirs()
                                             currentFolder = dir
                                             selectedLocalPaths = emptySet()
+                                            fileSearch = ""
                                         },
                                     ) { Text(label, fontSize = 11.5.sp) }
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedTextField(
+                                    value = fileSearch,
+                                    onValueChange = { fileSearch = it },
+                                    placeholder = { Text("Search folder…", fontSize = 12.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                listOf("name" to "Name", "size" to "Size", "newest" to "New").forEach { (id, lbl) ->
+                                    val active = fileSort == id
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (active) tokens.accent.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, if (active) tokens.accent else cardBorderColor),
+                                        modifier = Modifier.clickable { fileSort = id },
+                                    ) {
+                                        Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp))
+                                    }
                                 }
                             }
                             Surface(
@@ -1313,6 +1620,7 @@ fun QuickTransferScreen(
                                             currentFolder.parentFile?.let {
                                                 currentFolder = it
                                                 selectedLocalPaths = emptySet()
+                                                fileSearch = ""
                                             }
                                         },
                                     ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up") }
@@ -1329,18 +1637,21 @@ fun QuickTransferScreen(
                                     }
                                 }
                             }
-                            if (folderEntries.isEmpty()) {
+                            if (displayedEntries.isEmpty()) {
                                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                     Text(
-                                        if (hasAllFilesAccess) "Folder is empty."
-                                        else "Grant All Files Access in Settings to browse all folders.",
+                                        when {
+                                            fileSearch.isNotBlank() -> "No matches for '$fileSearch'."
+                                            !hasAllFilesAccess -> "Grant All Files Access in Settings to browse all folders."
+                                            else -> "Folder is empty."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = tokens.muted,
                                     )
                                 }
                             } else {
                                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(folderEntries, key = { it.absolutePath }) { f ->
+                                    items(displayedEntries, key = { it.absolutePath }) { f ->
                                         val isChecked = f.absolutePath in selectedLocalPaths
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
@@ -1350,8 +1661,9 @@ fun QuickTransferScreen(
                                                 if (f.isDirectory) {
                                                     currentFolder = f
                                                     selectedLocalPaths = emptySet()
+                                                    fileSearch = ""
                                                 } else {
-                                                    val err = openLocalFileOnAndroid(activity, f.absolutePath, f.name)
+                                                    val err = FileActions.openFile(activity, f.absolutePath, f.name)
                                                     if (err != null) Toast.makeText(activity, err, Toast.LENGTH_LONG).show()
                                                 }
                                             },
@@ -1374,9 +1686,20 @@ fun QuickTransferScreen(
                                                 Column(Modifier.weight(1f)) {
                                                     Text(f.name, fontWeight = FontWeight.Medium, fontSize = 13.5.sp, maxLines = 1)
                                                     Text(
-                                                        if (f.isDirectory) "Folder" else formatBytes(f.length()),
+                                                        if (f.isDirectory) "Folder" else FileActions.formatBytes(f.length()),
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = tokens.muted,
+                                                    )
+                                                }
+                                                IconButton(
+                                                    modifier = Modifier.size(32.dp),
+                                                    onClick = { confirmDeleteFile = f },
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.DeleteOutline,
+                                                        contentDescription = "Delete",
+                                                        tint = tokens.muted,
+                                                        modifier = Modifier.size(18.dp),
                                                     )
                                                 }
                                             }
@@ -1669,6 +1992,40 @@ fun QuickTransferScreen(
                                 }
                             }
 
+                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Duplicate File Handling", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "Choose what happens when sending a file whose name already exists on the receiver.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.muted,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        listOf(
+                                            "auto_rename" to "Auto-rename",
+                                            "skip" to "Skip",
+                                            "overwrite" to "Overwrite",
+                                        ).forEach { (id, label) ->
+                                            val active = conflictPolicy == id
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (active) tokens.accent.copy(alpha = 0.18f) else tokens.windowBg.copy(alpha = 0.55f),
+                                                border = BorderStroke(1.dp, if (active) tokens.accent else cardBorderColor),
+                                                modifier = Modifier.weight(1f).clickable {
+                                                    conflictPolicy = id
+                                                    prefs.edit().putString("conflict_policy", id).apply()
+                                                    scope.launch { QuickTransferBridge.setConflictPolicy(id) }
+                                                },
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+                                                    Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1852,117 +2209,6 @@ fun QuickTransferScreen(
                     }
                 }
             }
-        }
-    }
-}
-
-private fun formatBytes(bytes: Long): String {
-    val kb = bytes / 1024.0
-    val mb = kb / 1024.0
-    val gb = mb / 1024.0
-    return when {
-        gb >= 1 -> String.format(Locale.US, "%.2f GiB", gb)
-        mb >= 1 -> String.format(Locale.US, "%.1f MiB", mb)
-        kb >= 1 -> String.format(Locale.US, "%.0f KiB", kb)
-        else -> "$bytes B"
-    }
-}
-
-private fun formatSpeed(bps: Double): String {
-    val kb = bps / 1024.0
-    val mb = kb / 1024.0
-    return when {
-        mb >= 1.0 -> String.format(Locale.US, "%.1f MB/s", mb)
-        kb >= 1.0 -> String.format(Locale.US, "%.0f KB/s", kb)
-        else -> String.format(Locale.US, "%.0f B/s", bps.coerceAtLeast(0.0))
-    }
-}
-
-private fun formatClock(unixSecs: Long): String {
-    if (unixSecs <= 0L) return ""
-    return runCatching {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(unixSecs * 1000L))
-    }.getOrDefault("")
-}
-
-private fun guessAndroidMime(filename: String): String {
-    val ext = filename.substringAfterLast('.', "").lowercase(Locale.US)
-    return when (ext) {
-        "md", "markdown", "txt", "log", "csv", "toml", "json", "xml", "rs", "kt", "js", "py" -> "text/plain"
-        "jpg", "jpeg" -> "image/jpeg"
-        "png" -> "image/png"
-        "webp" -> "image/webp"
-        "gif" -> "image/gif"
-        "mp4" -> "video/mp4"
-        "mkv" -> "video/x-matroska"
-        "pdf" -> "application/pdf"
-        "zip" -> "application/zip"
-        "apk" -> "application/vnd.android.package-archive"
-        else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
-    }
-}
-
-private fun openLocalFileOnAndroid(
-    activity: ComponentActivity,
-    path: String,
-    filename: String,
-): String? {
-    val file = File(path)
-    if (!file.exists()) {
-        return "File not found in app Vault: $filename"
-    }
-    return runCatching {
-        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, guessAndroidMime(filename))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        activity.startActivity(Intent.createChooser(intent, "Open $filename"))
-        null
-    }.getOrElse { "No app available to open $filename (${it.message ?: "error"})" }
-}
-
-private suspend fun saveFileToPublicDownloads(
-    activity: ComponentActivity,
-    sourcePath: String,
-    category: String,
-    filename: String,
-): Result<String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-    runCatching {
-        val src = File(sourcePath)
-        if (!src.exists()) error("File not found in app Vault: $filename")
-        val mime = guessAndroidMime(filename)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = activity.contentResolver
-            val relPath = "${Environment.DIRECTORY_DOWNLOADS}/QuickTransfer/$category"
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, filename)
-                put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, relPath)
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("Could not create entry in Downloads/$category")
-            try {
-                resolver.openOutputStream(uri)?.use { out ->
-                    src.inputStream().use { input -> input.copyTo(out) }
-                } ?: error("Could not write to Downloads/$category")
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                "Saved to Downloads/QuickTransfer/$category/$filename"
-            } catch (e: Exception) {
-                resolver.delete(uri, null, null)
-                throw e
-            }
-        } else {
-            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val dir = File(File(dl, "QuickTransfer"), category).apply { mkdirs() }
-            val dest = File(dir, filename)
-            src.copyTo(dest, overwrite = true)
-            MediaScannerConnection.scanFile(activity, arrayOf(dest.absolutePath), arrayOf(mime), null)
-            "Saved to Downloads/QuickTransfer/$category/$filename"
         }
     }
 }

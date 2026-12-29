@@ -3,6 +3,7 @@ package app.quicktransfer
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -29,6 +30,21 @@ class QuickTransferService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            releaseLocks()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val customText = intent?.getStringExtra(EXTRA_STATUS)
+        if (!customText.isNullOrBlank()) {
+            val mgr = getSystemService(NotificationManager::class.java)
+            mgr?.notify(NOTIF_ID, buildNotification(customText))
+            // Refresh wake lock safely during active transfers
+            if (wakeLock?.isHeld == false) {
+                runCatching { wakeLock?.acquire(60 * 60 * 1000L) }
+            }
+        }
         return START_STICKY
     }
 
@@ -60,7 +76,7 @@ class QuickTransferService : Service() {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "quicktransfer:cpu")?.apply {
             setReferenceCounted(false)
-            acquire(60 * 60 * 1000L) // 1 hour safety cap
+            acquire(60 * 60 * 1000L)
         }
     }
 
@@ -83,10 +99,24 @@ class QuickTransferService : Service() {
     }
 
     private fun buildNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, QuickTransferService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("QuickTransfer")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentIntent(openIntent)
+            .addAction(0, "Stop", stopIntent)
             .setOngoing(true)
             .build()
     }
@@ -94,5 +124,16 @@ class QuickTransferService : Service() {
     companion object {
         private const val CHANNEL_ID = "quicktransfer_bg"
         private const val NOTIF_ID = 53318
+        private const val ACTION_STOP = "app.quicktransfer.STOP_SERVICE"
+        private const val EXTRA_STATUS = "status_text"
+
+        fun updateStatus(context: Context, text: String) {
+            runCatching {
+                val intent = Intent(context, QuickTransferService::class.java).apply {
+                    putExtra(EXTRA_STATUS, text)
+                }
+                context.startService(intent)
+            }
+        }
     }
 }

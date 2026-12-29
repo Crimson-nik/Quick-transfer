@@ -356,7 +356,11 @@ fn validate_single_segment(name: &str) -> Result<String, String> {
     if trimmed.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
         return Err("Name cannot contain / \\ : * ? \" < > |".to_owned());
     }
-    Ok(trimmed.to_owned())
+    let sanitized = transfer_protocol::sanitize_filename(trimmed);
+    if sanitized != trimmed {
+        return Err(format!("Reserved or invalid OS name. Try '{sanitized}'."));
+    }
+    Ok(sanitized)
 }
 
 pub fn create_folder(parent: &str, name: &str) -> Result<String, String> {

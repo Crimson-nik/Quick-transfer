@@ -36,6 +36,7 @@ object QuickTransferBridge {
     external fun nativeCancelTransfer(jobId: String): String
     external fun nativeListJobs(): String
     external fun nativeSendClipboardText(peerId: String, text: String): String
+    external fun nativeSetConflictPolicy(policy: String): String
 
     suspend fun start(displayName: String, vaultDir: String): String =
         withContext(Dispatchers.IO) { nativeStart(displayName, vaultDir) }
@@ -101,4 +102,7 @@ object QuickTransferBridge {
 
     suspend fun sendClipboardText(peerId: String, text: String): String =
         withContext(Dispatchers.IO) { nativeSendClipboardText(peerId, text) }
+
+    suspend fun setConflictPolicy(policy: String): String =
+        withContext(Dispatchers.IO) { nativeSetConflictPolicy(policy) }
 }

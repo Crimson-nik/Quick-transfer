@@ -197,16 +197,12 @@ html, body, #root {
   pointer-events: none;
 }
 
-.titlebar-mark {
-  width: 18px;
-  height: 18px;
+.titlebar-logo {
+  width: 20px;
+  height: 20px;
   border-radius: 6px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: var(--accent-ink);
-  font-size: 9px;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
+  object-fit: cover;
+  display: block;
 }
 
 .titlebar-controls {
@@ -256,20 +252,6 @@ html, body, #root {
   font-size: 20px;
   font-weight: 700;
   letter-spacing: -0.025em;
-}
-
-.brand-mark {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: var(--accent-ink);
-  font-weight: 700;
-  font-size: 13px;
-  flex-shrink: 0;
-  box-shadow: 0 8px 22px -6px var(--accent-glow);
 }
 
 .sas-badge {
@@ -694,20 +676,6 @@ html, body, #root {
 }
 
 /* ---------- Connect View ---------- */
-.firewall-banner {
-  padding: 14px 18px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.firewall-banner.warn {
-  border-color: rgba(255, 191, 74, 0.45);
-  background: var(--warning-soft);
-}
-
 .connect-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -851,21 +819,6 @@ html, body, #root {
   align-items: center;
   gap: 7px;
   flex-wrap: wrap;
-}
-
-.fm-path {
-  flex: 1;
-  min-width: 140px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--text-secondary);
-  background: var(--glass-input);
-  border: 1px solid var(--hairline-inner);
-  border-radius: 12px;
-  padding: 8px 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .fm-list {
@@ -1022,14 +975,6 @@ html, body, #root {
 
 .bubble.pinned {
   border-color: var(--folder);
-}
-
-.titlebar-logo {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  object-fit: cover;
-  display: block;
 }
 
 .brand-logo {
@@ -1412,6 +1357,45 @@ html, body, #root {
   place-items: center;
   background: rgba(6, 6, 10, 0.58);
   padding: 24px;
+}
+
+.lightbox-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  background: rgba(6, 6, 10, 0.78);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  padding: 28px;
+}
+
+.lightbox-card {
+  max-width: min(92vw, 1040px);
+  max-height: 90vh;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+}
+
+.lightbox-img {
+  max-width: 100%;
+  max-height: calc(86vh - 64px);
+  object-fit: contain;
+  border-radius: 12px;
+}
+
+.empty-card-compact {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  padding: 18px;
 }
 
 /* ---------- Drag & Drop Overlay ---------- */

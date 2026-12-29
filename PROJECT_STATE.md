@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-29 (**Identical Logo Parity, Phase 3c Queue/Cancel/Auto-Flush, Phase 4 PC File Manager CRUD, & Android Files Tab** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
-**Current Phase**: **Core Features Ready (ready for UI refinement pass next!)** — Identical PC ↔ Android logo (verified side-by-side), Pause/Cancel/Retry transfer queue (`active_cancels` + `Transfers` view), auto-flush queued messages on reconnect, full PC File Manager CRUD (breadcrumbs, sort by Name/Size/Modified/Type, List/Grid, New Folder, Rename, Delete via `AgentGate`, fixed `scan_vault_breakdown`), Android **`Files` tab** + clipboard send + cancel transfer + live Notifications/Battery permissions, updated `REQUIREMENTS.md` & `graphify-out/` (`1,246 nodes, 2,854 edges, 66 communities`).
+**Last Updated**: 2026-12-29 (**Two-Phase Audit Complete: PC Modularization + Android Audit Fixes & Modularization** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
+**Current Phase**: **Audit Phases 1 & 2 Complete (ready to push & run CI APK build!)** — PC backend (`main.rs` 1,763→~130 lines) & frontend (`App.jsx` 1,735→~540 lines) cleanly modularized, dead code removed, Lightbox + `AgentGate` unpair confirm + `Ctrl+1..4`/`Esc`/`F5` added, 0 clippy warnings & 26/26 core tests & release build green. Android modularized (`data/Models.kt`, `util/FileActions.kt`, `ui/TransfersSheet.kt`), Share Sheet bug & multi-GB `cacheDir` leak fixed, HTTPS-only updater enforced, `QuickTransferService` `Stop`/live status added, `TransfersDialog`, unpair confirm, chat image thumbnails, Conflict Policy card, and `Files` tab search/sort/`+ Folder`/delete/peer-picker wired. `transfer-ffi` clippy clean (duplicate `nativeSetConflictPolicy` removed). `graphify-out/` updated (`1,309 nodes, 3,095 edges, 66 communities`). Android Kotlin compiles in GitHub Actions (`android-apk.yml`).
 
 ---
 
