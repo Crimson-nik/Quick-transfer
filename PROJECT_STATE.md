@@ -3,43 +3,51 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-28 (**Phase 1 Complete** on branch `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
-**Current Phase**: **Phase 1 DONE** — Exact React Bits WebGL2 template kit (`ParticleRays` 16,500 particles + `ContextMeter` + `GhostComplete` + `AgentGate`) + real GPU `backdrop-filter: blur(28px) saturate(185%)` frosted glass + First-run Firewall onboarding + All-Drives File Manager + 1-tap `Reconnect`!
+**Last Updated**: 2026-12-29 (**Phase 2 Complete** on branch `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
+**Current Phase**: **Phase 2 DONE** — RustyFiles-inspired Theme Engine (`Midnight + Solid` default, `Mica`, `Frosted Glass`, opt-in 30 FPS WebGL2 `Live Rays`, 6 synced palettes on PC & Android, custom `theme.toml` folder support) + silent Windows Firewall (`netsh`, hidden elevated console, verified exit code) + clean Home/Connect screen (no firewall banner!) + automatic Android APK CI on `feat/**` pushes!
 
 ---
 
-## Locked Product Decisions (Updated 2026-12-28)
+## Locked Product Decisions (Updated 2026-12-29)
 
 | Decision | Choice | Notes |
 | --- | --- | --- |
 | Core Engine | **Pure Rust** (`unsafe_code = "forbid"`) | Zero-cloud TLS 1.3 (`rustls` + `ring` + `rcgen`), 256-bit `X-Auth-Token`, `blake3`, SQLite WAL (`cache_size = -2000`, `mmap_size = 0`) |
-| Desktop UI Stack (Windows & Linux) | **Tauri v2 (Rust backend) + React 18 / Vite + WebGL2** | Hardware GPU enabled (removed `--disable-gpu`) so all **16,500 `<ParticleRays />` instanced particles** and real CSS **`backdrop-filter: blur(28px) saturate(185%)` frosted glass** run at 60 FPS! |
-| Visual Components | **Exact verbatim React Bits template kit** | `ParticleRays` (`#version 300 es` WebGL2), `ContextMeter` (48-seg SVG dial + springs), `GhostComplete` (caret-mirror inline blur-in autocomplete + `#c3aeff` Assist), `AgentGate` (tilting amber `#ffbf4a` folder + segmented switch + seal) |
-| Android UI Stack | Native **Kotlin + Jetpack Compose** over `libtransfer_ffi.so` | Phase 4 adds verbatim OpenGL ES 3.00 `#version 300 es` `ParticleRays` (16,500 particles), spring-animated `ContextMeter`, `GhostComplete`, `AgentGate`, first-run permissions & full File Manager. |
-| First-Run Onboarding | **`AgentGate` asks Firewall ONCE on fresh install** | Persists `onboarding_done=true` in `desktop_config.txt`. Re-runnable from Settings. |
-| File Manager | **All Drives (`C:\`, `D:\`, `E:\`, USB, Linux `/proc/mounts`) + Quick Places + `ContextMeter`** | Fixes the "only shows E drive" issue; multi-select batch **Send to `<Peer>`**. |
-| Priority Shift Note | **Visual fidelity prioritized over 30–50 MB RAM** | Per user request: exact WebGL2 shader & true GPU frosted-glass blur over minimal-RAM `tiny-skia` software approximation. |
+| Desktop UI Stack (Windows & Linux) | **Tauri v2 (Rust backend) + React 18 / Vite + opt-in WebGL2** | Hardware GPU enabled, but **no WebGL2 canvas or `backdrop-filter` blur** mounts in default `Solid` mode (~0% iGPU!). `Live Rays` is opt-in, capped at 30 FPS with particle presets (`0` / `2.5k` / `6k` / `16.5k`). |
+| Theme Architecture | **RustyFiles-style Palette × Material** | **Default: `Midnight + Solid`**. 6 palettes (`Midnight`, `Obsidian`, `Nord`, `Solarized`, `Catppuccin`, `Emerald`), Dark/Light modes, Materials (`Solid` / `Mica` / `Frosted Glass` / `Live Rays` on PC; `Solid` / `Mica` / `Frosted` on Android), PC custom `<config>/themes/<Name>/theme.toml`. |
+| Visual Components | **Exact verbatim React Bits template kit** | `ParticleRays` (`#version 300 es` WebGL2, opt-in 30 FPS), `ContextMeter` (48-seg SVG dial + springs), `GhostComplete` (caret-mirror inline blur-in autocomplete), `AgentGate` (tilting amber folder + segmented switch + seal) |
+| Android UI Stack | Native **Kotlin + Jetpack Compose** over `libtransfer_ffi.so` | Phase 2 added `ThemeSystem.kt` (matching 6 palettes, Dark/Light, `Solid`/`Mica`/`Frosted`, `SharedPreferences` persistence). Phase 5 adds GLES 3.00 `ParticleRays`, spring widgets, onboarding & full File Manager. |
+| Firewall UX | **Asked ONCE on fresh install (`AgentGate`), hidden post-UAC `netsh`, controls only in Settings** | Zero firewall banner on Home / `Connect Device`. Elevated `cmd.exe /c netsh ...` runs with `-WindowStyle Hidden -Wait -PassThru` and verifies `netsh` rules before reporting success. |
+| CI / Android APK | **Auto-builds on `main`, `master`, and `feat/**`** | `.github/workflows/android-apk.yml` uploads `QuickTransfer-arm64-debug-apk`. |
+| File Manager | **All Drives (`C:\`, `D:\`, `E:\`, USB, Linux `/proc/mounts`) + Quick Places + `ContextMeter`** | Multi-select batch **Send to `<Peer>`**. |
 
 ---
 
-## Key Files in Phase 1 (`feat/native-rust-ui-phase1`)
+## Key Files in Phase 2 (`feat/native-rust-ui-phase1`)
 
-- `ROADMAP.md` — 5-phase master roadmap.
-- `crates/transfer-storage/src/lib.rs` — bounded SQLite memory pragmas (`cache_size = -2000`, `mmap_size = 0`).
-- `crates/transfer-desktop/tauri.conf.json` — GPU & WebGL2 enabled (no `--disable-gpu`).
-- `crates/transfer-desktop/Cargo.toml` — added `dirs` & `fs2`.
-- `crates/transfer-desktop/src/fs_cmds.rs` — cross-platform All-Drives enumerator, Quick Places, directory listing, shallow category breakdown.
-- `crates/transfer-desktop/src/main.rs` — added `onboarding_done`, `auto_accept`, `set_onboarding_done`, `set_auto_accept`, `list_drives`, `list_quick_places`, `list_directory`, `scan_vault_breakdown`, `reconnect_peer`.
-- `crates/transfer-desktop/frontend/src/components/`:
-  - `ParticleRays.jsx` / `ParticleRays.css` — exact verbatim WebGL2 shader (16,500 instanced particles, intro reveal + ripple, hover sparkle, click refraction waves).
-  - `ContextMeter.jsx` / `ContextMeter.css` — exact verbatim 48-segment radial SVG dial + springs + `formatValue`/`unit` adapter.
-  - `GhostComplete.jsx` / `GhostComplete.css` — exact verbatim caret-mirror inline blur-in autocomplete (`MailReply01Icon` for Hugeicons v1.0.15) + `leadingActions` slot for `+ File`/`+ Folder`.
-  - `AgentGate.jsx` / `AgentGate.css` — exact verbatim tilting amber folder + sliding segmented switch + spring-scaled emerald/red seal + `badge` slot for SAS code.
-- `crates/transfer-desktop/frontend/src/App.jsx` & `styles.css` — floating frosted-glass curved Obsidian UI (`backdrop-filter: blur(26–32px) saturate(180–185%)`), full-screen `AgentGate` onboarding & incoming pair stage, direct 1-tap `Connect` button on saved peers, All-Drives File Manager + `ContextMeter`, Chat + `GhostComplete`, Connect + QR, Settings + Doctor.
+- `.github/workflows/android-apk.yml` — added `"feat/**"` push trigger.
+- `ROADMAP.md` — updated to 6 phases reflecting Theme Engine, Firewall UX, and Auto APK CI.
+- `crates/transfer-desktop/src/themes.rs` — zero-dep RustyFiles `<config>/themes/<Name>/theme.toml` loader (auto-seeds `Custom_Example/theme.toml`).
+- `crates/transfer-desktop/src/main.rs` — added `theme_material`, `theme_palette`, `particle_count`, `set_theme_prefs`, `list_custom_themes`, `open_themes_folder`; replaced PowerShell firewall queries with fast `netsh advfirewall` (~28 ms) and silent `-WindowStyle Hidden -PassThru` elevation with post-check verification.
+- `crates/transfer-desktop/frontend/src/themePresets.js` — 6 built-in palettes, 4 materials, particle presets, dynamic CSS variable generator supporting custom `theme.toml` overrides.
+- `crates/transfer-desktop/frontend/src/components/ParticleRays.jsx` — added `maxFps = 30` throttle cap.
+- `crates/transfer-desktop/frontend/src/styles.css` & `App.jsx` — static zero-WebGL `.ambient-mesh`, `backdrop-filter: none` in `Solid`/`Mica`, palette-aware accent variables, full **Settings → Appearance & Theme** UI, removed firewall banner from `Connect Device` (moved status pill & controls to **Settings → Network & Firewall**).
+- `android/app/src/main/java/app/quicktransfer/ThemeSystem.kt` & `MainActivity.kt` — matching 6 palettes, Dark/Light, `Solid`/`Mica`/`Frosted` materials, `SharedPreferences` persistence, and Settings Appearance picker.
 
 ---
 
-## Next Step (Phase 2)
+## Verification (Phase 2)
 
-1. Verify & push branch `feat/native-rust-ui-phase1` to GitHub (`main` remains untouched at `91b1a21`).
-2. Start **Phase 2**: background live presence prober, exponential backoff auto-reconnect, Transfer Queue drawer (Pause/Resume/Cancel/Retry/MB/s/ETA), session-scoped trust & revoke, conflict policy, keep-awake, clipboard images, and optional system tray.
+- `npm run build` (Vite v6.4.6): built cleanly in `5.45s` (`dist/assets/index-C2KnF9sz.js` 426 kB, `index-DcE8sRpC.css` 36 kB).
+- `cargo clippy --offline --workspace --all-targets -- -D warnings`: **0 warnings**.
+- `cargo test --offline -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-core`: **26/26 passed** (2 unit + 4 e2e + 3 discovery + 12 protocol + 5 storage).
+- `cargo build --offline --release -p transfer-desktop`: built cleanly in `38.37s`.
+- Visually verified `Midnight + Solid` (default, no firewall banner), `Midnight + Frosted Glass`, `Catppuccin + Mica`, and `netsh` check speed (`28 ms`).
+
+---
+
+## Next Step (Phase 3)
+
+1. Push `feat/native-rust-ui-phase1` to GitHub (auto-triggers **Build Android APK** → download `QuickTransfer-arm64-debug-apk` from Actions).
+2. Verify silent firewall prompt, GPU usage in `Solid` / `Frosted Glass` / `Live Rays`, and Android ThemeSystem on device.
+3. Start **Phase 3**: background `/v1/health` live presence prober, exponential backoff auto-reconnect, Transfer Queue drawer (Pause/Resume/Cancel/Retry/MB/s/ETA), session-scoped trust & revoke, conflict policy, keep-awake, clipboard images, and optional system tray.

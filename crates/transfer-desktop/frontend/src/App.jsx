@@ -41,6 +41,13 @@ import ContextMeter from './components/ContextMeter.jsx';
 import GhostComplete from './components/GhostComplete.jsx';
 import AgentGate from './components/AgentGate.jsx';
 import SwipeToast from './components/SwipeToast.jsx';
+import {
+  THEME_PALETTES,
+  THEME_MATERIALS,
+  PARTICLE_PRESETS,
+  applyThemeVars,
+  resolvePaletteTokens,
+} from './themePresets.js';
 
 const formatBytes = (bytes = 0) => {
   const b = Number(bytes) || 0;
@@ -56,6 +63,10 @@ const shortFp = (fp = '') =>
 
 export default function App() {
   const [theme, setTheme] = useState('dark');
+  const [themeMaterial, setThemeMaterial] = useState('solid');
+  const [themePalette, setThemePalette] = useState('midnight');
+  const [particleCount, setParticleCount] = useState(6000);
+  const [customThemes, setCustomThemes] = useState([]);
   const [view, setView] = useState('connect'); // 'chat' | 'connect' | 'files' | 'settings'
   const [activePeerId, setActivePeerId] = useState(null);
   const [onlinePeers, setOnlinePeers] = useState({});
@@ -121,14 +132,21 @@ export default function App() {
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
+  const loadCustomThemes = useCallback(async () => {
+    try {
+      const list = await invoke('list_custom_themes');
+      setCustomThemes(Array.isArray(list) ? list : []);
+    } catch {}
+  }, []);
+
   const loadSnapshot = useCallback(async () => {
     try {
       const snap = await invoke('get_snapshot');
       setState(snap);
-      if (snap.theme === 'light' || snap.theme === 'dark') {
-        setTheme(snap.theme);
-        document.documentElement.dataset.theme = snap.theme;
-      }
+      if (snap.theme === 'light' || snap.theme === 'dark') setTheme(snap.theme);
+      if (['solid', 'mica', 'frosted', 'rays'].includes(snap.theme_material)) setThemeMaterial(snap.theme_material);
+      if (snap.theme_palette) setThemePalette(snap.theme_palette);
+      if (typeof snap.particle_count === 'number') setParticleCount(snap.particle_count);
       if (!snap.ready && snap.startup_error) {
         setView('files');
       }
@@ -138,6 +156,15 @@ export default function App() {
       return null;
     }
   }, [notify]);
+
+  useEffect(() => {
+    applyThemeVars({
+      mode: theme,
+      material: themeMaterial,
+      paletteId: themePalette,
+      customThemes,
+    });
+  }, [theme, themeMaterial, themePalette, customThemes]);
 
   const loadMessages = useCallback(async (peerId, q = '', f = 'all') => {
     if (!peerId) return;
@@ -227,6 +254,7 @@ export default function App() {
       if (snap && !snap.onboarding_done) {
         setShowOnboarding(true);
       }
+      await loadCustomThemes();
       await refreshQr();
       await refreshNearby();
       await refreshFirewall();
@@ -283,7 +311,7 @@ export default function App() {
       unlistenEngine?.();
       unlistenDrag?.();
     };
-  }, [loadSnapshot, loadMessages, refreshQr, refreshNearby, refreshFirewall, refreshFileManager, notify]);
+  }, [loadSnapshot, loadCustomThemes, loadMessages, refreshQr, refreshNearby, refreshFirewall, refreshFileManager, notify]);
 
   useEffect(() => {
     const id = setInterval(refreshNearby, 2200);
@@ -338,11 +366,30 @@ export default function App() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
-  const toggleTheme = async () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    document.documentElement.dataset.theme = next;
-    await invoke('set_theme', { theme: next }).catch(() => {});
+  const updateThemePrefs = async (next = {}) => {
+    const mode = next.theme ?? theme;
+    const mat = next.material ?? themeMaterial;
+    const pal = next.palette ?? themePalette;
+    const count = next.particleCount ?? particleCount;
+    setTheme(mode);
+    setThemeMaterial(mat);
+    setThemePalette(pal);
+    setParticleCount(count);
+    await invoke('set_theme_prefs', {
+      theme: mode,
+      material: mat,
+      palette: pal,
+      particleCount: count,
+    }).catch(() => {});
+  };
+
+  const handleOpenThemesFolder = async () => {
+    try {
+      const folder = await invoke('open_themes_folder');
+      notify('Themes folder opened', folder);
+    } catch (e) {
+      notify('Could not open themes folder', String(e));
+    }
   };
 
   const finishOnboarding = async () => {
@@ -522,6 +569,7 @@ export default function App() {
   };
 
   const isLight = theme === 'light';
+  const activeTokens = resolvePaletteTokens(themePalette, theme, customThemes);
   const activePeer = state.peers.find(p => p.device_id === activePeerId) || null;
   const threadMap = Object.fromEntries((state.threads || []).map(t => [t.peer_id, t]));
   const activeDrive = drives.find(d => currentDir && currentDir.startsWith(d.root)) || drives[0] || null;
@@ -554,22 +602,28 @@ export default function App() {
 
   return (
     <div className="app-root">
-      {/* FULL EXACT WEBGL2 <ParticleRays /> (16,500 instanced GPU particles!) */}
-      <div className="bg-layer">
-        <ParticleRays
-          color={isLight ? '#e03c2d' : '#ff4d3d'}
-          particleColor={isLight ? '#ff764d' : '#ff9270'}
-          angle={0}
-          spread={1.08}
-          length={1.04}
-          originX={showGateScreen ? 0.5 : 0.56}
-          particleCount={16500}
-          sparkle={1}
-          rippleStrength={1}
-          intro={true}
-          lightMode={isLight}
-        />
-      </div>
+      {/* Static zero-WebGL ambient mesh for Mica & Frosted Glass modes */}
+      <div className="ambient-mesh" aria-hidden="true" />
+
+      {/* Opt-in WebGL2 <ParticleRays /> (only mounted in Live Rays mode, capped at 30 FPS) */}
+      {themeMaterial === 'rays' && (
+        <div className="bg-layer">
+          <ParticleRays
+            color={activeTokens.accent}
+            particleColor={activeTokens.particle}
+            angle={0}
+            spread={1.08}
+            length={1.04}
+            originX={showGateScreen ? 0.5 : 0.56}
+            particleCount={particleCount}
+            sparkle={1}
+            rippleStrength={1}
+            intro={true}
+            lightMode={isLight}
+            maxFps={30}
+          />
+        </div>
+      )}
 
       {/* Custom Frosted Frameless Titlebar */}
       <header className="titlebar" data-tauri-drag-region>
@@ -876,21 +930,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className={`glass-card firewall-banner${firewall.profile && !firewall.allowed ? ' warn' : ''}`}>
-                    <div className="row-wrap" style={{ minWidth: 0 }}>
-                      {firewall.allowed ? <ShieldCheck size={18} color="var(--success)" /> : <ShieldAlert size={18} color="var(--warning)" />}
-                      <div>
-                        <div style={{ fontWeight: 600, fontSize: 13.5 }}>
-                          {!firewall.profile ? 'Checking Firewall Status…' : firewall.allowed ? `Firewall Ready (${firewall.profile})` : `Allow QuickTransfer in Firewall (${firewall.profile})`}
-                        </div>
-                        <div className="card-desc">{firewall.detail}</div>
-                      </div>
-                    </div>
-                    {firewall.profile && !firewall.allowed && (
-                      <button className="btn btn-primary" onClick={handleAllowFirewall}>Allow Firewall</button>
-                    )}
-                  </div>
-
                   <div className="glass-card connect-card">
                     <div className="action-tile-row">
                       <div>
@@ -1079,12 +1118,117 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="glass-card setting-card">
-                    <div>
-                      <h3 className="card-title">Appearance</h3>
-                      <p className="card-desc">{isLight ? 'Light Frosted Glass (Daylight ParticleRays)' : 'Dark Obsidian Frosted Glass (16,500 WebGL2 ParticleRays)'}</p>
+                  <div className="glass-card appearance-card">
+                    <div className="action-tile-row" style={{ flexWrap: 'wrap' }}>
+                      <div>
+                        <h3 className="card-title">Appearance &amp; Theme</h3>
+                        <p className="card-desc">RustyFiles-style solid, mica, frosted glass, or opt-in live WebGL2 rays. Custom <span className="mono">theme.toml</span> folders supported.</p>
+                      </div>
+                      <div className="segmented" role="group" aria-label="Color mode">
+                        <button type="button" className={`seg-btn${!isLight ? ' active' : ''}`} onClick={() => updateThemePrefs({ theme: 'dark' })}>
+                          <Moon size={13} /> Dark
+                        </button>
+                        <button type="button" className={`seg-btn${isLight ? ' active' : ''}`} onClick={() => updateThemePrefs({ theme: 'light' })}>
+                          <Sun size={13} /> Light
+                        </button>
+                      </div>
                     </div>
-                    <button className="btn" onClick={toggleTheme}>{isLight ? <Moon size={15} /> : <Sun size={15} />} {isLight ? 'Switch to Dark' : 'Switch to Light'}</button>
+
+                    <div>
+                      <div className="section-label" style={{ paddingLeft: 0, marginBottom: 6 }}>Background Material</div>
+                      <div className="material-grid">
+                        {THEME_MATERIALS.map(m => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={`material-tile${themeMaterial === m.id ? ' active' : ''}`}
+                            onClick={() => updateThemePrefs({ material: m.id })}
+                          >
+                            <div className="material-tile-top">
+                              <span>{m.label}</span>
+                              <span className="pill pill-accent" style={{ fontSize: 9.5, padding: '2px 7px' }}>{m.gpu}</span>
+                            </div>
+                            <span className="card-desc" style={{ fontSize: 11.5 }}>{m.desc}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {themeMaterial === 'rays' && (
+                      <div className="action-tile-row" style={{ flexWrap: 'wrap' }}>
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 600 }}>Particle Density</div>
+                          <div className="card-desc">Lower values reduce integrated GPU load while keeping volumetric rays.</div>
+                        </div>
+                        <div className="segmented">
+                          {PARTICLE_PRESETS.map(p => (
+                            <button
+                              key={p.value}
+                              type="button"
+                              className={`seg-btn${particleCount === p.value ? ' active' : ''}`}
+                              onClick={() => updateThemePrefs({ particleCount: p.value })}
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div>
+                      <div className="action-tile-row" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
+                        <div className="section-label" style={{ padding: 0 }}>Color Palette</div>
+                        <div className="row-wrap">
+                          <button type="button" className="btn-ghost-sm" onClick={() => loadCustomThemes().then(() => notify('Themes refreshed'))}>
+                            <RefreshCw size={11} /> Refresh
+                          </button>
+                          <button type="button" className="btn-ghost-sm" onClick={handleOpenThemesFolder}>
+                            <FolderOpen size={11} /> Open Themes Folder
+                          </button>
+                        </div>
+                      </div>
+                      <div className="palette-grid">
+                        {THEME_PALETTES.map(p => {
+                          const sw = isLight ? p.light : p.dark;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              className={`palette-tile${themePalette === p.id ? ' active' : ''}`}
+                              onClick={() => updateThemePrefs({ palette: p.id })}
+                            >
+                              <span className="palette-swatch">
+                                <span style={{ background: sw.window_bg }} />
+                                <span style={{ background: sw.content_bg }} />
+                                <span style={{ background: sw.accent }} />
+                              </span>
+                              <span style={{ fontWeight: 600, fontSize: 13 }}>{p.name}</span>
+                            </button>
+                          );
+                        })}
+                        {customThemes.map(ct => {
+                          const sw = resolvePaletteTokens(ct.id, theme, customThemes);
+                          return (
+                            <button
+                              key={ct.id}
+                              type="button"
+                              className={`palette-tile${themePalette === ct.id ? ' active' : ''}`}
+                              onClick={() => updateThemePrefs({ palette: ct.id })}
+                            >
+                              <span className="palette-swatch">
+                                <span style={{ background: sw.window_bg }} />
+                                <span style={{ background: sw.content_bg }} />
+                                <span style={{ background: sw.accent }} />
+                              </span>
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis' }}>{ct.name}</div>
+                                <div className="card-desc" style={{ fontSize: 10.5 }}>Custom TOML</div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
 
                   <div className="glass-card setting-card">
@@ -1108,11 +1252,20 @@ export default function App() {
                   </div>
 
                   <div className="glass-card setting-card">
-                    <div>
-                      <h3 className="card-title">Firewall &amp; First-Run Setup</h3>
-                      <p className="card-desc">{firewall.detail}</p>
+                    <div className="row-wrap" style={{ minWidth: 0, flex: 1 }}>
+                      {firewall.allowed ? <ShieldCheck size={20} color="var(--success)" /> : <ShieldAlert size={20} color="var(--warning)" />}
+                      <div style={{ minWidth: 0 }}>
+                        <div className="row-wrap" style={{ gap: 8 }}>
+                          <h3 className="card-title">Network &amp; Firewall</h3>
+                          <span className={`pill ${firewall.allowed ? 'pill-pass' : 'pill-warn'}`}>
+                            {!firewall.profile ? 'Checking' : firewall.allowed ? `Ready · ${firewall.profile}` : `Needs rule · ${firewall.profile}`}
+                          </span>
+                        </div>
+                        <p className="card-desc">{firewall.detail}</p>
+                      </div>
                     </div>
                     <div className="row-wrap">
+                      <button className="btn" onClick={refreshFirewall}><RefreshCw size={14} /> Check</button>
                       <button className="btn" onClick={() => setShowOnboarding(true)}>Re-run Setup</button>
                       <button className="btn btn-ink" onClick={handleAllowFirewall}>Allow Firewall</button>
                     </div>
@@ -1176,7 +1329,7 @@ export default function App() {
             icon={<CheckCircle2 size={18} />}
             background="var(--toast-bg)"
             color="var(--toast-ink)"
-            fuseColor={isLight ? '#e03c2d' : '#ff4d3d'}
+            fuseColor={activeTokens.accent}
             duration={3600}
             closeButton
             onClose={() => dismissToast(t.id)}

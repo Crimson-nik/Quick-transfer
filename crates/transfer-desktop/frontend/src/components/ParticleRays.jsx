@@ -290,6 +290,7 @@ export default function ParticleRays({
   intro = true,
   introDuration = 1.6,
   lightMode = false,
+  maxFps = 30,
   className = '',
   style
 }) {
@@ -314,7 +315,8 @@ export default function ParticleRays({
     rippleSpeed,
     intro,
     introDuration,
-    lightMode
+    lightMode,
+    maxFps
   };
   const current = useRef(settings);
 
@@ -345,6 +347,7 @@ export default function ParticleRays({
     let resizePending = true;
     let raf = 0;
     let last = 0;
+    let lastDraw = 0;
     let time = 0;
     let clock = 0;
     let reveal = current.current.intro && !motion.matches ? 0 : 1;
@@ -361,6 +364,13 @@ export default function ParticleRays({
     const frame = now => {
       raf = 0;
       if (!visible || document.hidden || contextLost) return;
+      const s = current.current;
+      const minInterval = s.maxFps > 0 ? 1000 / s.maxFps : 0;
+      if (minInterval > 0 && lastDraw > 0 && now - lastDraw < minInterval - 1) {
+        raf = requestAnimationFrame(frame);
+        return;
+      }
+      lastDraw = now;
       if (resizePending) {
         const w = canvas.clientWidth;
         const h = canvas.clientHeight;
@@ -371,7 +381,6 @@ export default function ParticleRays({
         gl.viewport(0, 0, canvas.width, canvas.height);
         resizePending = false;
       }
-      const s = current.current;
       const aspect = canvas.width / canvas.height;
       const width = Math.max(0.01, s.spread) * Math.min(1, Math.max(0.46, aspect));
       const height = Math.max(0.01, s.length);
@@ -380,7 +389,7 @@ export default function ParticleRays({
       rotation[0] = rotation[3] = cs;
       rotation[1] = -sn;
       rotation[2] = sn;
-      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      const dt = Math.min(0.08, Math.max(0, (now - last) / 1000));
       last = now;
       const hovering = pointer.active && s.sparkle > 0 && s.hoverRadius > 0;
       if (motion.matches) {

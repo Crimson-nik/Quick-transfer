@@ -3,8 +3,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod fs_cmds;
+mod themes;
 
 use fs_cmds::{DirListing, DriveInfo, QuickPlace, StorageBreakdown};
+use themes::CustomThemeDef;
 use serde::Serialize;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,9 @@ use transfer_storage::{ChatMessage, ChatThreadSummary, ExportMode, TrustedPeer};
 #[derive(Debug, Clone)]
 struct DesktopConfig {
     theme: String,
+    theme_material: String,
+    theme_palette: String,
+    particle_count: u32,
     vault_root: Option<PathBuf>,
     onboarding_done: bool,
     auto_accept: bool,
@@ -36,6 +41,9 @@ impl Default for DesktopConfig {
     fn default() -> Self {
         Self {
             theme: "dark".to_owned(),
+            theme_material: "solid".to_owned(),
+            theme_palette: "midnight".to_owned(),
+            particle_count: 6000,
             vault_root: None,
             onboarding_done: false,
             auto_accept: true,
@@ -128,6 +136,15 @@ fn load_config() -> DesktopConfig {
         let val = v.trim();
         match k.trim() {
             "theme" if val == "light" || val == "dark" => cfg.theme = val.to_owned(),
+            "theme_material" if matches!(val, "solid" | "mica" | "frosted" | "rays") => {
+                cfg.theme_material = val.to_owned();
+            }
+            "theme_palette" if !val.is_empty() => cfg.theme_palette = val.to_owned(),
+            "particle_count" => {
+                if let Ok(n) = val.parse::<u32>() {
+                    cfg.particle_count = n.min(16_500);
+                }
+            }
             "vault" if !val.is_empty() => cfg.vault_root = Some(PathBuf::from(val)),
             "onboarding_done" => cfg.onboarding_done = val == "true" || val == "1",
             "auto_accept" => cfg.auto_accept = val != "false" && val != "0",
@@ -143,8 +160,13 @@ fn save_config(cfg: &DesktopConfig) {
         let _ = std::fs::create_dir_all(parent);
     }
     let mut out = format!(
-        "theme={}\nonboarding_done={}\nauto_accept={}\n",
-        cfg.theme, cfg.onboarding_done, cfg.auto_accept
+        "theme={}\ntheme_material={}\ntheme_palette={}\nparticle_count={}\nonboarding_done={}\nauto_accept={}\n",
+        cfg.theme,
+        cfg.theme_material,
+        cfg.theme_palette,
+        cfg.particle_count,
+        cfg.onboarding_done,
+        cfg.auto_accept
     );
     if let Some(vault) = &cfg.vault_root {
         out.push_str(&format!("vault={}\n", vault.display()));
@@ -189,6 +211,9 @@ struct AppSnapshot {
     ready: bool,
     startup_error: Option<String>,
     theme: String,
+    theme_material: String,
+    theme_palette: String,
+    particle_count: u32,
     onboarding_done: bool,
     auto_accept: bool,
     device_name: String,
@@ -479,6 +504,9 @@ fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
             ready: false,
             startup_error,
             theme: cfg.theme,
+            theme_material: cfg.theme_material,
+            theme_palette: cfg.theme_palette,
+            particle_count: cfg.particle_count,
             onboarding_done: cfg.onboarding_done,
             auto_accept: cfg.auto_accept,
             device_name: host_device_name(),
@@ -511,6 +539,9 @@ fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
         ready: true,
         startup_error: None,
         theme: cfg.theme,
+        theme_material: cfg.theme_material,
+        theme_palette: cfg.theme_palette,
+        particle_count: cfg.particle_count,
         onboarding_done: cfg.onboarding_done,
         auto_accept: cfg.auto_accept,
         device_name: engine.identity.display_name.clone(),
@@ -609,6 +640,49 @@ fn set_theme(state: State<'_, AppState>, theme: String) -> Result<(), String> {
         save_config(&cfg);
     }
     Ok(())
+}
+
+#[tauri::command]
+fn set_theme_prefs(
+    state: State<'_, AppState>,
+    theme: String,
+    material: String,
+    palette: String,
+    particle_count: u32,
+) -> Result<(), String> {
+    let norm_theme = if theme == "light" { "light" } else { "dark" };
+    let norm_mat = match material.as_str() {
+        "solid" | "mica" | "frosted" | "rays" => material.as_str(),
+        _ => "solid",
+    };
+    let norm_pal = palette.trim();
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.theme = norm_theme.to_owned();
+        cfg.theme_material = norm_mat.to_owned();
+        if !norm_pal.is_empty() {
+            cfg.theme_palette = norm_pal.to_owned();
+        }
+        cfg.particle_count = particle_count.min(16_500);
+        save_config(&cfg);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_custom_themes() -> Vec<CustomThemeDef> {
+    let cfg_path = config_file_path();
+    let cfg_dir = cfg_path.parent().unwrap_or_else(|| Path::new("."));
+    themes::load_custom_themes(cfg_dir)
+}
+
+#[tauri::command]
+fn open_themes_folder() -> Result<String, String> {
+    let cfg_path = config_file_path();
+    let cfg_dir = cfg_path.parent().unwrap_or_else(|| Path::new("."));
+    let dir = themes::themes_dir(cfg_dir);
+    let display = dir.to_string_lossy().to_string();
+    open::that_detached(&dir).map_err(|e| format!("Could not open themes folder: {e}"))?;
+    Ok(display)
 }
 
 #[tauri::command]
@@ -784,30 +858,46 @@ fn respond_pair(
     }
 }
 
+#[cfg(windows)]
+fn netsh_rule_enabled(name: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}")])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .is_some_and(|out| {
+            let lower = out.to_ascii_lowercase();
+            let has_enabled = lower.lines().any(|l| {
+                let t = l.trim();
+                t.starts_with("enabled:") && t.contains("yes")
+            });
+            let has_allow = lower.lines().any(|l| {
+                let t = l.trim();
+                t.starts_with("action:") && t.contains("allow")
+            });
+            has_enabled && has_allow
+        })
+}
+
 #[tauri::command]
 fn check_firewall() -> FirewallStatus {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let rules_ok = std::process::Command::new("powershell")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "-NoProfile",
-                "-Command",
-                "(Get-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' } | Measure-Object).Count",
-            ])
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(0)
-            >= 2;
+        let tcp_rule = format!("QuickTransfer TCP {DEFAULT_PORT}");
+        let rules_ok = netsh_rule_enabled(&tcp_rule) && netsh_rule_enabled("QuickTransfer UDP 53317");
 
         let profile = std::process::Command::new("powershell")
             .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
                 "-Command",
                 "(Get-NetConnectionProfile | Select-Object -First 1 -ExpandProperty NetworkCategory) -as [string]",
             ])
@@ -816,7 +906,7 @@ fn check_firewall() -> FirewallStatus {
             .and_then(|o| String::from_utf8(o.stdout).ok())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Unknown".to_owned());
+            .unwrap_or_else(|| "Active".to_owned());
 
         let detail = if rules_ok {
             format!("Allowed for TCP {DEFAULT_PORT} & UDP 53317 ({profile} network).")
@@ -848,28 +938,36 @@ fn allow_firewall() -> Result<String, String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = format!(
-            "Remove-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue; \
-             New-NetFirewallRule -DisplayName 'QuickTransfer TCP {DEFAULT_PORT}' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {DEFAULT_PORT} -Profile Any; \
-             New-NetFirewallRule -DisplayName 'QuickTransfer UDP 53317' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 53317 -Profile Any; \
-             New-NetFirewallRule -DisplayName 'QuickTransfer mDNS 5353' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Profile Any"
+        let cmd_script = format!(
+            "netsh advfirewall firewall delete rule name=\"QuickTransfer TCP {DEFAULT_PORT}\" >nul 2>&1 & \
+             netsh advfirewall firewall delete rule name=\"QuickTransfer UDP 53317\" >nul 2>&1 & \
+             netsh advfirewall firewall delete rule name=\"QuickTransfer mDNS 5353\" >nul 2>&1 & \
+             netsh advfirewall firewall add rule name=\"QuickTransfer TCP {DEFAULT_PORT}\" dir=in action=allow protocol=TCP localport={DEFAULT_PORT} profile=any >nul && \
+             netsh advfirewall firewall add rule name=\"QuickTransfer UDP 53317\" dir=in action=allow protocol=UDP localport=53317 profile=any >nul && \
+             netsh advfirewall firewall add rule name=\"QuickTransfer mDNS 5353\" dir=in action=allow protocol=UDP localport=5353 profile=any >nul"
+        );
+        let ps_launcher = format!(
+            "try {{ $p = Start-Process -FilePath 'cmd.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '/c','{}'; if ($null -eq $p) {{ exit 1 }}; exit $p.ExitCode }} catch {{ exit 1 }}",
+            cmd_script.replace('\'', "''")
         );
         let status = std::process::Command::new("powershell")
             .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
                 "-Command",
-                &format!(
-                    "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-Command','{}'",
-                    script.replace('\'', "''")
-                ),
+                &ps_launcher,
             ])
             .status()
             .map_err(|e| format!("Could not launch firewall prompt: {e}"))?;
-        if status.success() {
-            Ok("Windows Firewall updated for TCP 53318, UDP 53317, and mDNS 5353!".to_owned())
-        } else {
+        if status.success() && check_firewall().allowed {
+            Ok(format!("Windows Firewall updated for TCP {DEFAULT_PORT}, UDP 53317, and mDNS 5353."))
+        } else if !status.success() {
             Err("Firewall permission was cancelled or failed.".to_owned())
+        } else {
+            Err("Firewall rules could not be verified. Please retry in Settings.".to_owned())
         }
     }
     #[cfg(not(windows))]
@@ -1214,6 +1312,9 @@ fn main() {
             list_messages,
             generate_qr,
             set_theme,
+            set_theme_prefs,
+            list_custom_themes,
+            open_themes_folder,
             send_chat,
             send_paths,
             pick_and_send_files,

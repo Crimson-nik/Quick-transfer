@@ -14,11 +14,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -28,7 +30,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -45,20 +47,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 
-// Cobalt Glass Palette (matches Desktop)
-private val DarkBg = Color(0xFF060A14)
-private val DarkBgMid = Color(0xFF0B1224)
-private val DarkBgEnd = Color(0xFF101C3A)
-private val DarkCard = Color(0xC40E162B)
-private val DarkAccent = Color(0xFF4F7CFF)
-private val DarkHairline = Color(0x2893B4FF)
-
-private val LightBg = Color(0xFFF4F6FB)
-private val LightBgMid = Color(0xFFEEF2FA)
-private val LightBgEnd = Color(0xFFE3EAF8)
-private val LightCard = Color(0xE6FFFFFF)
-private val LightAccent = Color(0xFF3358D4)
-private val LightHairline = Color(0x200F172A)
+// RustyFiles-inspired theme tokens live in ThemeSystem.kt
 
 data class PeerItem(
     val deviceId: String,
@@ -117,26 +106,43 @@ class MainActivity : ComponentActivity() {
         val vaultDir = File(getExternalFilesDir(null) ?: filesDir, "vault").apply { mkdirs() }
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
 
+        val initialTheme = QuickTransferThemes.load(this)
+
         setContent {
-            var isDark by remember { mutableStateOf(true) }
+            var isDark by remember { mutableStateOf(initialTheme.isDark) }
+            var themeMaterial by remember { mutableStateOf(initialTheme.material) }
+            var themePalette by remember { mutableStateOf(initialTheme.paletteId) }
+            val tokens = remember(themePalette, isDark) {
+                QuickTransferThemes.resolve(themePalette, isDark)
+            }
+            val surfaceColor = remember(tokens, themeMaterial, isDark) {
+                QuickTransferThemes.surfaceColor(tokens, themeMaterial, isDark)
+            }
             val scheme = if (isDark) {
                 darkColorScheme(
-                    primary = DarkAccent,
-                    onPrimary = Color.White,
-                    background = DarkBg,
-                    surface = DarkCard,
-                    onBackground = Color(0xFFF1F5FF),
-                    onSurface = Color(0xFFF1F5FF),
+                    primary = tokens.accent,
+                    onPrimary = tokens.accentInk,
+                    background = tokens.windowBg,
+                    surface = surfaceColor,
+                    onBackground = tokens.text,
+                    onSurface = tokens.text,
                 )
             } else {
                 lightColorScheme(
-                    primary = LightAccent,
-                    onPrimary = Color.White,
-                    background = LightBg,
-                    surface = LightCard,
-                    onBackground = Color(0xFF0F172A),
-                    onSurface = Color(0xFF0F172A),
+                    primary = tokens.accent,
+                    onPrimary = tokens.accentInk,
+                    background = tokens.windowBg,
+                    surface = surfaceColor,
+                    onBackground = tokens.text,
+                    onSurface = tokens.text,
                 )
+            }
+
+            fun persist(nextDark: Boolean = isDark, nextMat: ThemeMaterial = themeMaterial, nextPal: String = themePalette) {
+                isDark = nextDark
+                themeMaterial = nextMat
+                themePalette = nextPal
+                QuickTransferThemes.save(this@MainActivity, nextDark, nextMat, nextPal)
             }
 
             MaterialTheme(colorScheme = scheme) {
@@ -148,7 +154,12 @@ class MainActivity : ComponentActivity() {
                     pendingDeepLink = deepLinkState.value,
                     onConsumeDeepLink = { deepLinkState.value = null },
                     isDark = isDark,
-                    onToggleTheme = { isDark = !isDark },
+                    themeMaterial = themeMaterial,
+                    themePalette = themePalette,
+                    tokens = tokens,
+                    onSetDark = { persist(nextDark = it) },
+                    onSetMaterial = { persist(nextMat = it) },
+                    onSetPalette = { persist(nextPal = it) },
                 )
             }
         }
@@ -204,7 +215,12 @@ fun QuickTransferScreen(
     pendingDeepLink: String?,
     onConsumeDeepLink: () -> Unit,
     isDark: Boolean,
-    onToggleTheme: () -> Unit,
+    themeMaterial: ThemeMaterial,
+    themePalette: String,
+    tokens: PaletteTokens,
+    onSetDark: (Boolean) -> Unit,
+    onSetMaterial: (ThemeMaterial) -> Unit,
+    onSetPalette: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var engineReady by remember { mutableStateOf(false) }
@@ -609,19 +625,17 @@ fun QuickTransferScreen(
         )
     }
 
-    val bgBrush = if (isDark) {
-        Brush.verticalGradient(listOf(DarkBg, DarkBgMid, DarkBgEnd))
-    } else {
-        Brush.verticalGradient(listOf(LightBg, LightBgMid, LightBgEnd))
-    }
-    val glassBorder = BorderStroke(1.dp, if (isDark) DarkHairline else LightHairline)
+    val bgBrush = QuickTransferThemes.backgroundBrush(tokens, themeMaterial)
+    val cardBorderColor = QuickTransferThemes.borderColor(tokens, themeMaterial, isDark)
+    val navBgColor = QuickTransferThemes.navColor(tokens, themeMaterial, isDark)
+    val glassBorder = BorderStroke(1.dp, cardBorderColor)
 
     Scaffold(
         containerColor = Color.Transparent,
         modifier = Modifier.fillMaxSize().background(bgBrush),
         bottomBar = {
             if (selectedPeer == null) {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                NavigationBar(containerColor = navBgColor) {
                     NavigationBarItem(
                         selected = tab == 0,
                         onClick = { tab = 0; refreshPeers() },
@@ -758,7 +772,7 @@ fun QuickTransferScreen(
                         color = if (isErrorBanner) Color(0x33F87171) else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             1.dp,
-                            if (isErrorBanner) Color(0xAAF87171) else if (isDark) DarkHairline else LightHairline,
+                            if (isErrorBanner) Color(0xAAF87171) else cardBorderColor,
                         ),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                     ) {
@@ -1010,53 +1024,127 @@ fun QuickTransferScreen(
                     }
 
                     2 -> {
-                        Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(12.dp))
-                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("Appearance", fontWeight = FontWeight.SemiBold)
-                                    Text(if (isDark) "Dark mode" else "Light mode", style = MaterialTheme.typography.bodySmall)
-                                }
-                                OutlinedButton(onClick = onToggleTheme) {
-                                    Text(if (isDark) "Light" else "Dark")
+                        Column(
+                            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+
+                            // RustyFiles-style Appearance Card (synced with PC)
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = glassBorder,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Appearance & Theme", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "${if (isDark) "Dark" else "Light"} · ${themeMaterial.label} · ${QuickTransferThemes.palettes.firstOrNull { it.id == themePalette }?.name ?: "Midnight"}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.muted,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            OutlinedButton(
+                                                onClick = { onSetDark(false) },
+                                                border = BorderStroke(1.dp, if (!isDark) tokens.accent else cardBorderColor),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) { Text("Light", fontSize = 12.sp) }
+                                            OutlinedButton(
+                                                onClick = { onSetDark(true) },
+                                                border = BorderStroke(1.dp, if (isDark) tokens.accent else cardBorderColor),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            ) { Text("Dark", fontSize = 12.sp) }
+                                        }
+                                    }
+
+                                    Text("Background Material", style = MaterialTheme.typography.labelMedium, color = tokens.muted)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        ThemeMaterial.entries.forEach { mat ->
+                                            val selected = themeMaterial == mat
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = if (selected) tokens.accent.copy(alpha = 0.18f) else tokens.windowBg.copy(alpha = 0.55f),
+                                                border = BorderStroke(1.dp, if (selected) tokens.accent else cardBorderColor),
+                                                modifier = Modifier.weight(1f).clickable { onSetMaterial(mat) },
+                                            ) {
+                                                Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+                                                    Text(mat.label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                                    Text(mat.hint, style = MaterialTheme.typography.labelSmall, color = tokens.muted, maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text("Color Palette", style = MaterialTheme.typography.labelMedium, color = tokens.muted)
+                                    QuickTransferThemes.palettes.chunked(3).forEach { rowItems ->
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            rowItems.forEach { pal ->
+                                                val sw = if (isDark) pal.dark else pal.light
+                                                val selected = themePalette == pal.id
+                                                Surface(
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = if (selected) tokens.accent.copy(alpha = 0.18f) else tokens.windowBg.copy(alpha = 0.55f),
+                                                    border = BorderStroke(1.dp, if (selected) tokens.accent else cardBorderColor),
+                                                    modifier = Modifier.weight(1f).clickable { onSetPalette(pal.id) },
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 9.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(18.dp)
+                                                                .clip(CircleShape)
+                                                                .background(sw.accent)
+                                                                .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                                                        )
+                                                        Text(pal.name, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("All Files Access", fontWeight = FontWeight.SemiBold)
+                                            Text("Recommended for fast browsing & saving anywhere.", style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+                                        }
+                                        OutlinedButton(onClick = {
+                                            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                                data = Uri.parse("package:${activity.packageName}")
+                                            }
+                                            activity.startActivity(intent)
+                                        }) { Text("Allow") }
+                                    }
+                                }
+                            }
                             Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("All Files Access", fontWeight = FontWeight.SemiBold)
-                                        Text("Recommended for fast browsing & saving anywhere.", style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    OutlinedButton(onClick = {
-                                        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                            data = Uri.parse("package:${activity.packageName}")
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Troubleshoot Connection", fontWeight = FontWeight.SemiBold)
+                                            Text("Check Wi-Fi & port status if devices can't connect.", style = MaterialTheme.typography.bodySmall, color = tokens.muted)
                                         }
-                                        activity.startActivity(intent)
-                                    }) { Text("Allow") }
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                        }
-                        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("Troubleshoot Connection", fontWeight = FontWeight.SemiBold)
-                                        Text("Check Wi-Fi & port status if devices can't connect.", style = MaterialTheme.typography.bodySmall)
+                                        OutlinedButton(onClick = {
+                                            showTrouble = !showTrouble
+                                            if (showTrouble) {
+                                                scope.launch { troubleText = QuickTransferBridge.doctor() }
+                                            }
+                                        }) { Text(if (showTrouble) "Hide" else "Check") }
                                     }
-                                    OutlinedButton(onClick = {
-                                        showTrouble = !showTrouble
-                                        if (showTrouble) {
-                                            scope.launch { troubleText = QuickTransferBridge.doctor() }
-                                        }
-                                    }) { Text(if (showTrouble) "Hide" else "Check") }
-                                }
-                                if (showTrouble && troubleText.isNotEmpty()) {
-                                    Text(troubleText.take(400), style = MaterialTheme.typography.bodySmall)
+                                    if (showTrouble && troubleText.isNotEmpty()) {
+                                        Text(troubleText.take(400), style = MaterialTheme.typography.bodySmall)
+                                    }
                                 }
                             }
                         }
