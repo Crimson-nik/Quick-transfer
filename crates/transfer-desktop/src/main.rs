@@ -23,8 +23,8 @@ use transfer_core::{
 };
 use transfer_discovery::{list_lan_ipv4_strings, DiscoveredPeer};
 use transfer_protocol::{
-    extract_otp_code, ChatMessageKind, ClipboardKind, ClipboardPayload, PairRequestStatus,
-    PendingPairRequestView, QrPairingPayload, DEFAULT_PORT,
+    extract_otp_code, ChatMessageKind, ClipboardKind, ClipboardPayload, ConflictPolicy,
+    PairRequestStatus, PendingPairRequestView, QrPairingPayload, DEFAULT_PORT,
 };
 use transfer_storage::{ChatMessage, ChatThreadSummary, ExportMode, TrustedPeer};
 
@@ -34,6 +34,7 @@ struct DesktopConfig {
     theme_material: String,
     theme_palette: String,
     particle_count: u32,
+    conflict_policy: String,
     vault_root: Option<PathBuf>,
     onboarding_done: bool,
     auto_accept: bool,
@@ -46,6 +47,7 @@ impl Default for DesktopConfig {
             theme_material: "solid".to_owned(),
             theme_palette: "midnight".to_owned(),
             particle_count: 6000,
+            conflict_policy: "auto_rename".to_owned(),
             vault_root: None,
             onboarding_done: false,
             auto_accept: true,
@@ -147,6 +149,9 @@ fn load_config() -> DesktopConfig {
                     cfg.particle_count = n.min(16_500);
                 }
             }
+            "conflict_policy" if matches!(val, "auto_rename" | "skip" | "overwrite") => {
+                cfg.conflict_policy = val.to_owned();
+            }
             "vault" if !val.is_empty() => cfg.vault_root = Some(PathBuf::from(val)),
             "onboarding_done" => cfg.onboarding_done = val == "true" || val == "1",
             "auto_accept" => cfg.auto_accept = val != "false" && val != "0",
@@ -162,11 +167,12 @@ fn save_config(cfg: &DesktopConfig) {
         let _ = std::fs::create_dir_all(parent);
     }
     let mut out = format!(
-        "theme={}\ntheme_material={}\ntheme_palette={}\nparticle_count={}\nonboarding_done={}\nauto_accept={}\n",
+        "theme={}\ntheme_material={}\ntheme_palette={}\nparticle_count={}\nconflict_policy={}\nonboarding_done={}\nauto_accept={}\n",
         cfg.theme,
         cfg.theme_material,
         cfg.theme_palette,
         cfg.particle_count,
+        cfg.conflict_policy,
         cfg.onboarding_done,
         cfg.auto_accept
     );
@@ -216,6 +222,7 @@ struct AppSnapshot {
     theme_material: String,
     theme_palette: String,
     particle_count: u32,
+    conflict_policy: String,
     onboarding_done: bool,
     auto_accept: bool,
     device_name: String,
@@ -480,11 +487,20 @@ fn parse_socket_addr(input: &str) -> Result<SocketAddr, String> {
         })
 }
 
+fn parse_conflict_policy(raw: &str) -> ConflictPolicy {
+    match raw {
+        "skip" => ConflictPolicy::Skip,
+        "overwrite" => ConflictPolicy::Overwrite,
+        _ => ConflictPolicy::AutoRename,
+    }
+}
+
 async fn send_paths_internal(
     app: &AppHandle,
     engine: &QuickTransferEngine,
     peer_id: &str,
     paths: Vec<PathBuf>,
+    conflict_policy: ConflictPolicy,
 ) -> Result<String, String> {
     if paths.is_empty() {
         return Err("No files selected.".into());
@@ -531,7 +547,10 @@ async fn send_paths_internal(
                 &peer,
                 addr,
                 &path,
-                SendOptions::default(),
+                SendOptions {
+                    conflict_policy,
+                    ..Default::default()
+                },
                 CancellationToken::new(),
                 |p| {
                     let now = Instant::now();
@@ -565,7 +584,10 @@ async fn send_paths_internal(
                 addr,
                 &path,
                 None,
-                SendOptions::default(),
+                SendOptions {
+                    conflict_policy,
+                    ..Default::default()
+                },
                 CancellationToken::new(),
                 |p| {
                     let now = Instant::now();
@@ -642,6 +664,7 @@ fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
             theme_material: cfg.theme_material,
             theme_palette: cfg.theme_palette,
             particle_count: cfg.particle_count,
+            conflict_policy: cfg.conflict_policy,
             onboarding_done: cfg.onboarding_done,
             auto_accept: cfg.auto_accept,
             device_name: host_device_name(),
@@ -677,6 +700,7 @@ fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
         theme_material: cfg.theme_material,
         theme_palette: cfg.theme_palette,
         particle_count: cfg.particle_count,
+        conflict_policy: cfg.conflict_policy,
         onboarding_done: cfg.onboarding_done,
         auto_accept: cfg.auto_accept,
         device_name: engine.identity.display_name.clone(),
@@ -846,8 +870,13 @@ async fn send_paths(
     paths: Vec<String>,
 ) -> Result<String, String> {
     let engine = get_engine(&state)?;
+    let policy = state
+        .config
+        .lock()
+        .map(|c| parse_conflict_policy(&c.conflict_policy))
+        .unwrap_or_default();
     let path_bufs = paths.into_iter().map(PathBuf::from).collect();
-    send_paths_internal(&app, &engine, &peer_id, path_bufs).await
+    send_paths_internal(&app, &engine, &peer_id, path_bufs, policy).await
 }
 
 #[tauri::command]
@@ -857,6 +886,11 @@ async fn pick_and_send_files(
     peer_id: String,
 ) -> Result<Option<String>, String> {
     let engine = get_engine(&state)?;
+    let policy = state
+        .config
+        .lock()
+        .map(|c| parse_conflict_policy(&c.conflict_policy))
+        .unwrap_or_default();
     let picked = rfd::AsyncFileDialog::new()
         .set_title("Select files to send")
         .pick_files()
@@ -865,7 +899,9 @@ async fn pick_and_send_files(
         return Ok(None);
     };
     let paths = handles.into_iter().map(|h| h.path().to_path_buf()).collect();
-    send_paths_internal(&app, &engine, &peer_id, paths).await.map(Some)
+    send_paths_internal(&app, &engine, &peer_id, paths, policy)
+        .await
+        .map(Some)
 }
 
 #[tauri::command]
@@ -875,6 +911,11 @@ async fn pick_and_send_folder(
     peer_id: String,
 ) -> Result<Option<String>, String> {
     let engine = get_engine(&state)?;
+    let policy = state
+        .config
+        .lock()
+        .map(|c| parse_conflict_policy(&c.conflict_policy))
+        .unwrap_or_default();
     let picked = rfd::AsyncFileDialog::new()
         .set_title("Select folder to send (no zip needed)")
         .pick_folder()
@@ -882,7 +923,7 @@ async fn pick_and_send_folder(
     let Some(handle) = picked else {
         return Ok(None);
     };
-    send_paths_internal(&app, &engine, &peer_id, vec![handle.path().to_path_buf()])
+    send_paths_internal(&app, &engine, &peer_id, vec![handle.path().to_path_buf()], policy)
         .await
         .map(Some)
 }
@@ -1173,6 +1214,56 @@ fn write_clipboard(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn set_conflict_policy(state: State<'_, AppState>, policy: String) -> Result<(), String> {
+    let norm = match policy.as_str() {
+        "skip" | "overwrite" | "auto_rename" => policy.as_str(),
+        _ => "auto_rename",
+    };
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.conflict_policy = norm.to_owned();
+        save_config(&cfg);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_media_preview(state: State<'_, AppState>, msg_id: String) -> Result<Option<String>, String> {
+    let engine = get_engine(&state)?;
+    let path_opt = engine
+        .storage
+        .lock()
+        .map_err(|_| "Storage lock poisoned.".to_owned())?
+        .resolve_accessible_path(&msg_id)
+        .map_err(|e| e.to_string())?;
+    let Some(raw) = path_opt else {
+        return Ok(None);
+    };
+    let clean = normalize_local_path(&raw);
+    let meta = match std::fs::metadata(&clean) {
+        Ok(m) if m.is_file() && m.len() <= 5 * 1024 * 1024 => m,
+        _ => return Ok(None),
+    };
+    let _ = meta;
+    let ext = clean
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => return Ok(None),
+    };
+    let bytes = std::fs::read(&clean).map_err(|e| e.to_string())?;
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(Some(format!("data:{mime};base64,{b64}")))
+}
+
+#[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     if path.trim().is_empty() {
         return Err("No path provided.".into());
@@ -1181,16 +1272,33 @@ fn open_path(path: String) -> Result<(), String> {
     if !clean.exists() {
         return Err(format!("File not found on disk: {}", clean.display()));
     }
-    if open::that_detached(&clean).is_ok() {
-        return Ok(());
-    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let parent = clean.parent().unwrap_or_else(|| Path::new("C:\\"));
         let escaped = clean.to_string_lossy().replace('"', "");
-        std::process::Command::new("cmd")
+        // Prefer rundll32 ShellExec_RunDLL — avoids explorer.exe 0xc0000142 DLL-init issues from GUI child procs.
+        let rundll = std::process::Command::new(r"C:\Windows\System32\rundll32.exe")
+            .current_dir(parent)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .raw_arg(format!("url.dll,FileProtocolHandler {escaped}"))
+            .spawn();
+        if rundll.is_ok() {
+            return Ok(());
+        }
+        if open::that_detached(&clean).is_ok() {
+            return Ok(());
+        }
+        std::process::Command::new(r"C:\Windows\System32\cmd.exe")
             .creation_flags(CREATE_NO_WINDOW)
+            .current_dir(parent)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .raw_arg(format!("/c start \"\" \"{escaped}\""))
             .spawn()
             .map(|_| ())
@@ -1198,7 +1306,7 @@ fn open_path(path: String) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        Err(format!("Could not open '{}'", clean.display()))
+        open::that_detached(&clean).map_err(|e| format!("Could not open '{}': {e}", clean.display()))
     }
 }
 
@@ -1211,12 +1319,20 @@ fn show_in_folder(path: String) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let escaped = target.to_string_lossy().replace('"', "");
-        std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{escaped}\""))
+        use std::process::Stdio;
+        let parent = target.parent().unwrap_or_else(|| Path::new("C:\\"));
+        let parent_str = parent.to_string_lossy().replace('"', "");
+        // Use rundll32 FileProtocolHandler on the containing folder instead of direct explorer.exe
+        // (avoids Windows 0xc0000142 DLL-init modal when spawned from signed/sandboxed GUI apps).
+        std::process::Command::new(r"C:\Windows\System32\rundll32.exe")
+            .current_dir(parent)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .raw_arg(format!("url.dll,FileProtocolHandler {parent_str}"))
             .spawn()
-            .map_err(|e| e.to_string())?;
-        Ok(())
+            .map(|_| ())
+            .map_err(|e| format!("Could not reveal folder: {e}"))
     }
     #[cfg(target_os = "macos")]
     {
@@ -1573,6 +1689,8 @@ fn main() {
             generate_qr,
             set_theme,
             set_theme_prefs,
+            set_conflict_policy,
+            get_media_preview,
             list_custom_themes,
             open_themes_folder,
             send_chat,

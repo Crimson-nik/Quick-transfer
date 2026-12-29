@@ -313,7 +313,11 @@ export function applyThemeVars({ mode = 'dark', material = 'solid', paletteId = 
   const inputAlpha = mat === 'solid' ? 1 : mat === 'mica' ? 0.92 : isLight ? 0.72 : 0.54;
   const meterAlpha = mat === 'solid' ? 1 : mat === 'mica' ? 0.94 : isLight ? 0.72 : 0.62;
 
-  const set = (k, v) => root.style.setProperty(k, v);
+  const vars = {};
+  const set = (k, v) => {
+    vars[k] = v;
+    root.style.setProperty(k, v);
+  };
   set('--bg-base', t.window_bg);
   set('--glass-titlebar', rgba(t.sidebar_bg, titleAlpha));
   set('--glass-sidebar', rgba(t.sidebar_bg, sideAlpha));
@@ -347,5 +351,29 @@ export function applyThemeVars({ mode = 'dark', material = 'solid', paletteId = 
     ? (mat === 'solid' ? '0 2px 10px -4px rgba(15, 23, 42, 0.08)' : '0 16px 36px -18px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.7)')
     : (mat === 'solid' ? '0 4px 16px -8px rgba(0, 0, 0, 0.45)' : '0 20px 48px -20px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.09)'));
 
+  try {
+    localStorage.setItem('qt_theme_cache', JSON.stringify({
+      mode: m,
+      material: mat,
+      palette: paletteId,
+      vars,
+    }));
+  } catch {}
+
   return t;
+}
+
+export function loadCachedThemePrefs() {
+  try {
+    const raw = localStorage.getItem('qt_theme_cache');
+    if (!raw) return null;
+    const c = JSON.parse(raw);
+    return {
+      mode: c.mode === 'light' ? 'light' : 'dark',
+      material: ['solid', 'mica', 'frosted', 'rays'].includes(c.material) ? c.material : 'solid',
+      palette: typeof c.palette === 'string' && c.palette ? c.palette : 'midnight',
+    };
+  } catch {
+    return null;
+  }
 }

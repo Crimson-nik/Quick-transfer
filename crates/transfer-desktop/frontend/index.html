@@ -1,9 +1,29 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-material="solid">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>QuickTransfer</title>
+    <script>
+      // Apply cached theme BEFORE first paint so there is zero blue->theme flash on startup.
+      (function () {
+        try {
+          var raw = localStorage.getItem('qt_theme_cache');
+          if (!raw) return;
+          var cached = JSON.parse(raw);
+          var root = document.documentElement;
+          if (cached.mode) root.dataset.theme = cached.mode;
+          if (cached.material) root.dataset.material = cached.material;
+          if (cached.vars) {
+            for (var k in cached.vars) {
+              if (Object.prototype.hasOwnProperty.call(cached.vars, k)) {
+                root.style.setProperty(k, cached.vars[k]);
+              }
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

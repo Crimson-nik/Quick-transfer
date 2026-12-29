@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-29 (**Android Crash Fix, Firewall `os error 5` Fix, & `update.json` Auto-Updater Complete** on branch `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
-**Current Phase**: **Phase 3a + Critical Fixes DONE** — Fixed Android post-pair/2s crash (`tokio::time::timeout` moved inside `rt().block_on(async move { ... })` + `jni_guard` `catch_unwind`), fixed PC Firewall `os error 5` (writable config dir instead of restricted `%TEMP%`), added rolling `android-latest` GitHub Release with `update.json` + Android `UpdateChecker.kt` (`Check for Updates`, SHA-256 verification, `FileProvider` in-place installer), updated `REQUIREMENTS.md` and `graphify-out/` (`1,212 nodes, 2,729 edges, 58 communities`).
+**Last Updated**: 2026-12-29 (**New Silk-Wave Logo, Zero-Flash Theme, `0xc0000142` Fix, Inline Image Previews, Android `MediaStore` Downloads/Open, & Phase 3b Conflict Policy** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
+**Current Phase**: **Phase 3b partial + QA Polish DONE** — Replaced PC & Android app icons with the magenta-to-violet silk-wave `X` logo, eliminated PC startup blue→theme flash (`localStorage` + synchronous inline `<head>` script), fixed `explorer.exe 0xc0000142` via `rundll32.exe` + `In Files` built-in jump + inline image previews (`get_media_preview`), fixed Android `Save to Downloads` (`MediaStore.Downloads` + `MediaScannerConnection` + visible `Toast` + `Open` via `FileProvider`), added **Duplicate File Handling** (`Auto-rename`/`Skip`/`Overwrite`) in PC Settings, updated `REQUIREMENTS.md` & `graphify-out/` (`1,224 nodes, 2,751 edges, 58 communities`). Windows Firewall deferred per user.
 
 ---
 

@@ -1,13 +1,18 @@
 package app.quicktransfer
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
+import android.webkit.MimeTypeMap
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -43,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.journeyapps.barcodescanner.ScanContract
@@ -971,28 +977,38 @@ fun QuickTransferScreen(
                                         )
                                     }
                                     if (!isSelf && m.filename != null && m.accessiblePath != null) {
-                                        TextButton(
-                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
-                                            onClick = {
-                                                scope.launch {
-                                                    val catRaw = QuickTransferBridge.categoryFolder(m.filename)
-                                                    val category = runCatching {
-                                                        JSONObject(catRaw).optString("data", "Other").ifBlank { "Other" }
-                                                    }.getOrDefault("Other")
-                                                    val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                                                    val dest = File(File(File(dl, "QuickTransfer"), category).apply { mkdirs() }, m.filename)
-                                                    val res = QuickTransferBridge.saveAs(m.msgId, dest.absolutePath, false)
-                                                    setStatus(
-                                                        if (JSONObject(res).optBoolean("ok")) {
-                                                            "Saved to Downloads/QuickTransfer/$category/${m.filename}"
-                                                        } else {
-                                                            "Could not save copy"
-                                                        },
-                                                    )
-                                                }
-                                            },
-                                        ) {
-                                            Text("Save to Downloads")
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            TextButton(
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                onClick = {
+                                                    val msg = openLocalFileOnAndroid(activity, m.accessiblePath, m.filename)
+                                                    if (msg != null) Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                                                },
+                                            ) {
+                                                Text("Open")
+                                            }
+                                            TextButton(
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                onClick = {
+                                                    scope.launch {
+                                                        val catRaw = QuickTransferBridge.categoryFolder(m.filename)
+                                                        val category = runCatching {
+                                                            JSONObject(catRaw).optString("data", "Other").ifBlank { "Other" }
+                                                        }.getOrDefault("Other")
+                                                        val saved = saveFileToPublicDownloads(
+                                                            activity = activity,
+                                                            sourcePath = m.accessiblePath,
+                                                            category = category,
+                                                            filename = m.filename,
+                                                        )
+                                                        val feedback = saved.getOrElse { it.message ?: "Could not save file" }
+                                                        setStatus(feedback, error = saved.isFailure)
+                                                        Toast.makeText(activity, feedback, Toast.LENGTH_LONG).show()
+                                                    }
+                                                },
+                                            ) {
+                                                Text("Save to Downloads")
+                                            }
                                         }
                                     }
                                 }
@@ -1597,4 +1613,86 @@ private fun formatClock(unixSecs: Long): String {
     return runCatching {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(unixSecs * 1000L))
     }.getOrDefault("")
+}
+
+private fun guessAndroidMime(filename: String): String {
+    val ext = filename.substringAfterLast('.', "").lowercase(Locale.US)
+    return when (ext) {
+        "md", "markdown", "txt", "log", "csv", "toml", "json", "xml", "rs", "kt", "js", "py" -> "text/plain"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "mp4" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "pdf" -> "application/pdf"
+        "zip" -> "application/zip"
+        "apk" -> "application/vnd.android.package-archive"
+        else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+}
+
+private fun openLocalFileOnAndroid(
+    activity: ComponentActivity,
+    path: String,
+    filename: String,
+): String? {
+    val file = File(path)
+    if (!file.exists()) {
+        return "File not found in app Vault: $filename"
+    }
+    return runCatching {
+        val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, guessAndroidMime(filename))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        activity.startActivity(Intent.createChooser(intent, "Open $filename"))
+        null
+    }.getOrElse { "No app available to open $filename (${it.message ?: "error"})" }
+}
+
+private suspend fun saveFileToPublicDownloads(
+    activity: ComponentActivity,
+    sourcePath: String,
+    category: String,
+    filename: String,
+): Result<String> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    runCatching {
+        val src = File(sourcePath)
+        if (!src.exists()) error("File not found in app Vault: $filename")
+        val mime = guessAndroidMime(filename)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = activity.contentResolver
+            val relPath = "${Environment.DIRECTORY_DOWNLOADS}/QuickTransfer/$category"
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, relPath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Could not create entry in Downloads/$category")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { input -> input.copyTo(out) }
+                } ?: error("Could not write to Downloads/$category")
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                "Saved to Downloads/QuickTransfer/$category/$filename"
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+        } else {
+            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val dir = File(File(dl, "QuickTransfer"), category).apply { mkdirs() }
+            val dest = File(dir, filename)
+            src.copyTo(dest, overwrite = true)
+            MediaScannerConnection.scanFile(activity, arrayOf(dest.absolutePath), arrayOf(mime), null)
+            "Saved to Downloads/QuickTransfer/$category/$filename"
+        }
+    }
 }

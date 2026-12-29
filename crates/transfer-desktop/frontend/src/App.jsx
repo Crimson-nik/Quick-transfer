@@ -46,6 +46,7 @@ import {
   THEME_MATERIALS,
   PARTICLE_PRESETS,
   applyThemeVars,
+  loadCachedThemePrefs,
   resolvePaletteTokens,
 } from './themePresets.js';
 
@@ -88,10 +89,13 @@ const formatEta = (secs = 0) => {
 const VAULT_CATEGORIES = ['Images', 'Videos', 'Documents', 'Audio', 'Archives', 'Apps', 'Other'];
 
 export default function App() {
-  const [theme, setTheme] = useState('dark');
-  const [themeMaterial, setThemeMaterial] = useState('solid');
-  const [themePalette, setThemePalette] = useState('midnight');
+  const initialTheme = useRef(loadCachedThemePrefs() || { mode: 'dark', material: 'solid', palette: 'midnight' }).current;
+  const [theme, setTheme] = useState(initialTheme.mode);
+  const [themeMaterial, setThemeMaterial] = useState(initialTheme.material);
+  const [themePalette, setThemePalette] = useState(initialTheme.palette);
   const [particleCount, setParticleCount] = useState(6000);
+  const [conflictPolicy, setConflictPolicy] = useState('auto_rename');
+  const [imagePreviews, setImagePreviews] = useState({});
   const [customThemes, setCustomThemes] = useState([]);
   const [view, setView] = useState('connect'); // 'chat' | 'connect' | 'files' | 'settings'
   const [activePeerId, setActivePeerId] = useState(null);
@@ -146,6 +150,7 @@ export default function App() {
   const [selectedFiles, setSelectedFiles] = useState([]);
 
   const chatEndRef = useRef(null);
+  const requestedPreviewsRef = useRef(new Set());
   const appWindow = useRef(null);
   if (!appWindow.current) {
     try { appWindow.current = getCurrentWindow(); } catch {}
@@ -175,6 +180,7 @@ export default function App() {
       if (['solid', 'mica', 'frosted', 'rays'].includes(snap.theme_material)) setThemeMaterial(snap.theme_material);
       if (snap.theme_palette) setThemePalette(snap.theme_palette);
       if (typeof snap.particle_count === 'number') setParticleCount(snap.particle_count);
+      if (['auto_rename', 'skip', 'overwrite'].includes(snap.conflict_policy)) setConflictPolicy(snap.conflict_policy);
       if (!snap.ready && snap.startup_error) {
         setView('files');
       }
@@ -193,6 +199,22 @@ export default function App() {
       customThemes,
     });
   }, [theme, themeMaterial, themePalette, customThemes]);
+
+  useEffect(() => {
+    if (view !== 'chat' || !messages.length) return;
+    for (const row of messages) {
+      const m = row.msg;
+      if (m.kind !== 'image' || !row.accessible_path || requestedPreviewsRef.current.has(m.msg_id)) continue;
+      requestedPreviewsRef.current.add(m.msg_id);
+      invoke('get_media_preview', { msgId: m.msg_id })
+        .then(dataUrl => {
+          if (dataUrl) {
+            setImagePreviews(prev => ({ ...prev, [m.msg_id]: dataUrl }));
+          }
+        })
+        .catch(() => {});
+    }
+  }, [view, messages]);
 
   const loadMessages = useCallback(async (peerId, q = '', f = 'all') => {
     if (!peerId) return;
@@ -725,7 +747,7 @@ export default function App() {
       {/* Custom Frosted Frameless Titlebar */}
       <header className="titlebar" data-tauri-drag-region>
         <div className="titlebar-left" data-tauri-drag-region>
-          <span className="titlebar-mark">QT</span>
+          <img src="/logo.png" alt="QT" className="titlebar-logo" />
           <span>QuickTransfer</span>
           <span className={`status-dot${state.ready ? '' : ' error'}`} style={{ marginLeft: 4 }} />
           <span style={{ opacity: 0.72, fontWeight: 500 }}>
@@ -749,7 +771,7 @@ export default function App() {
       {showOnboarding ? (
         <div className="gate-stage">
           <div className="gate-brand">
-            <span className="brand-mark">QT</span>
+            <img src="/logo.png" alt="QuickTransfer" className="brand-logo" />
             <span>QuickTransfer</span>
           </div>
           <AgentGate
@@ -810,7 +832,7 @@ export default function App() {
           {/* Floating Frosted Glass Sidebar */}
           <aside className="glass-sidebar">
             <div className="brand">
-              <div className="brand-mark">QT</div>
+              <img src="/logo.png" alt="QuickTransfer" className="brand-logo" />
               <div style={{ minWidth: 0 }}>
                 <div className="brand-title">QuickTransfer</div>
                 <div className="brand-status">
@@ -999,6 +1021,16 @@ export default function App() {
                                     {m.is_pinned && <span className="bubble-meta">· Pinned</span>}
                                   </div>
                                   <div className="bubble-file-title">{m.original_filename || m.body}</div>
+                                  {m.kind === 'image' && imagePreviews[m.msg_id] && (
+                                    <button
+                                      type="button"
+                                      className="bubble-preview-btn"
+                                      title="Click to open image"
+                                      onClick={() => invoke('open_path', { path: row.accessible_path }).catch(e => notify('Open failed', String(e)))}
+                                    >
+                                      <img src={imagePreviews[m.msg_id]} alt={m.original_filename || 'Image'} className="bubble-preview-img" />
+                                    </button>
+                                  )}
                                   <div className="bubble-meta">
                                     {row.has_vault_copy ? 'Sorted in Vault' : row.accessible_path ? 'Moved (linked)' : 'Missing on disk'}
                                   </div>
@@ -1006,7 +1038,14 @@ export default function App() {
                                     {row.accessible_path && (
                                       <>
                                         <button className="btn-ghost-sm" onClick={() => invoke('open_path', { path: row.accessible_path }).catch(e => notify('Open failed', String(e)))}><FolderOpen size={12} /> Open</button>
-                                        <button className="btn-ghost-sm" onClick={() => invoke('show_in_folder', { path: row.accessible_path }).catch(e => notify('Reveal failed', String(e)))}>Show</button>
+                                        <button className="btn-ghost-sm" onClick={() => {
+                                          const sep = row.accessible_path.includes('\\') ? '\\' : '/';
+                                          const idx = row.accessible_path.lastIndexOf(sep);
+                                          const parent = idx > 0 ? row.accessible_path.slice(0, idx) : state.vault_root;
+                                          setView('files');
+                                          if (parent) openDir(parent, showHidden, true);
+                                        }}>In Files</button>
+                                        <button className="btn-ghost-sm" onClick={() => invoke('show_in_folder', { path: row.accessible_path }).catch(e => notify('Reveal failed', String(e)))}>Folder</button>
                                         <button className="btn-ghost-sm" onClick={() => invoke('save_as', { msgId: m.msg_id, filename: m.original_filename || m.body, moveOut: false }).then(res => res && (notify('Saved copy!', res), loadMessages(activePeerId, search, filter))).catch(e => notify('Save failed', String(e)))}>Save Copy</button>
                                         {row.has_vault_copy && (
                                           <button className="btn-ghost-sm" onClick={() => invoke('save_as', { msgId: m.msg_id, filename: m.original_filename || m.body, moveOut: true }).then(res => res && (notify('Moved!', res), loadMessages(activePeerId, search, filter), loadSnapshot())).catch(e => notify('Move failed', String(e)))}>Move…</button>
@@ -1027,7 +1066,6 @@ export default function App() {
                                     <button className={`btn-ghost-sm${m.is_pinned ? ' active' : ''}`} onClick={() => invoke('toggle_pin', { msgId: m.msg_id, pinned: !m.is_pinned }).then(() => loadMessages(activePeerId, search, filter))}>
                                       <Pin size={11} /> {m.is_pinned ? 'Unpin' : 'Pin'}
                                     </button>
-                                    <span className="bubble-meta" style={{ marginLeft: 'auto' }}>{m.delivery_status}</span>
                                   </div>
                                 </>
                               )}
@@ -1390,6 +1428,32 @@ export default function App() {
                       <p className="card-desc mono" style={{ wordBreak: 'break-all' }}>{state.vault_root || 'Not configured'}</p>
                     </div>
                     <button className="btn" onClick={handleChangeVault}>Change…</button>
+                  </div>
+
+                  <div className="glass-card setting-card">
+                    <div>
+                      <h3 className="card-title">Duplicate File Handling</h3>
+                      <p className="card-desc">Choose what happens when sending a file whose name already exists on the receiver.</p>
+                    </div>
+                    <div className="segmented">
+                      {[
+                        { id: 'auto_rename', label: 'Auto-rename' },
+                        { id: 'skip', label: 'Skip' },
+                        { id: 'overwrite', label: 'Overwrite' },
+                      ].map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`seg-btn${conflictPolicy === opt.id ? ' active' : ''}`}
+                          onClick={async () => {
+                            setConflictPolicy(opt.id);
+                            await invoke('set_conflict_policy', { policy: opt.id }).catch(() => {});
+                          }}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="glass-card setting-card">
