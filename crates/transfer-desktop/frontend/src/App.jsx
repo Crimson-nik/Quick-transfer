@@ -97,7 +97,16 @@ export default function App() {
   const [conflictPolicy, setConflictPolicy] = useState('auto_rename');
   const [imagePreviews, setImagePreviews] = useState({});
   const [customThemes, setCustomThemes] = useState([]);
-  const [view, setView] = useState('connect'); // 'chat' | 'connect' | 'files' | 'settings'
+  const [transferJobs, setTransferJobs] = useState([]);
+  const [fmSortBy, setFmSortBy] = useState('name'); // 'name' | 'size' | 'modified' | 'type'
+  const [fmSortAsc, setFmSortAsc] = useState(true);
+  const [fmLayout, setFmLayout] = useState('list'); // 'list' | 'grid'
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [renameTarget, setRenameTarget] = useState(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [view, setView] = useState('connect'); // 'chat' | 'connect' | 'files' | 'queue' | 'settings'
   const [activePeerId, setActivePeerId] = useState(null);
   const [onlinePeers, setOnlinePeers] = useState({});
   const [peerLatency, setPeerLatency] = useState({});
@@ -260,6 +269,13 @@ export default function App() {
     try {
       const fw = await invoke('check_firewall');
       setFirewall(fw);
+    } catch {}
+  }, []);
+
+  const loadTransferJobs = useCallback(async () => {
+    try {
+      const jobs = await invoke('list_transfer_jobs', { limit: 50 });
+      setTransferJobs(Array.isArray(jobs) ? jobs : []);
     } catch {}
   }, []);
 
@@ -692,9 +708,85 @@ export default function App() {
   };
   const threadMap = Object.fromEntries((state.threads || []).map(t => [t.peer_id, t]));
   const activeDrive = drives.find(d => currentDir && currentDir.startsWith(d.root)) || drives[0] || null;
-  const filteredEntries = (dirListing.entries || []).filter(e =>
-    !fileSearch.trim() || e.name.toLowerCase().includes(fileSearch.trim().toLowerCase())
-  );
+  const filteredEntries = (dirListing.entries || [])
+    .filter(e => !fileSearch.trim() || e.name.toLowerCase().includes(fileSearch.trim().toLowerCase()))
+    .slice()
+    .sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      let cmp = 0;
+      if (fmSortBy === 'size') cmp = (a.size_bytes || 0) - (b.size_bytes || 0);
+      else if (fmSortBy === 'modified') cmp = (a.modified_secs || 0) - (b.modified_secs || 0);
+      else if (fmSortBy === 'type') cmp = String(a.ext || a.category).localeCompare(String(b.ext || b.category));
+      else cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      return fmSortAsc ? cmp : -cmp;
+    });
+
+  const breadcrumbs = (() => {
+    if (!currentDir) return [];
+    const isWin = currentDir.includes('\\');
+    const sep = isWin ? '\\' : '/';
+    const parts = currentDir.split(/[\\/]+/).filter(Boolean);
+    const out = [];
+    let acc = isWin ? '' : '/';
+    for (let i = 0; i < parts.length; i++) {
+      acc = i === 0 && isWin ? `${parts[i]}\\` : `${acc}${acc.endsWith(sep) ? '' : sep}${parts[i]}`;
+      out.push({ label: parts[i], path: acc });
+    }
+    return out;
+  })();
+
+  const handleSortClick = key => {
+    if (fmSortBy === key) setFmSortAsc(a => !a);
+    else { setFmSortBy(key); setFmSortAsc(key === 'name' || key === 'type'); }
+  };
+
+  const handleCreateFolder = async () => {
+    if (!newFolderName.trim() || !currentDir) return;
+    try {
+      await invoke('create_folder', { parent: currentDir, name: newFolderName.trim() });
+      setNewFolderOpen(false);
+      setNewFolderName('');
+      notify('Folder created');
+      await openDir(currentDir, showHidden, false);
+    } catch (e) { notify('Create failed', String(e)); }
+  };
+
+  const handleRenameSubmit = async () => {
+    if (!renameTarget || !renameValue.trim()) return;
+    try {
+      await invoke('rename_entry', { path: renameTarget.path, newName: renameValue.trim() });
+      setRenameTarget(null);
+      setRenameValue('');
+      notify('Renamed');
+      await openDir(currentDir, showHidden, false);
+    } catch (e) { notify('Rename failed', String(e)); }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      await invoke('delete_entry', { path: deleteTarget.path });
+      notify('Deleted', deleteTarget.name);
+      setDeleteTarget(null);
+      await openDir(currentDir, showHidden, false);
+    } catch (e) { notify('Delete failed', String(e)); }
+  };
+
+  const handleCancelTransfer = async jobId => {
+    const ok = await invoke('cancel_transfer', { jobId }).catch(() => false);
+    notify(ok ? 'Transfer paused' : 'Transfer already finished', 'Verified chunks stay saved for instant resume.');
+    loadTransferJobs();
+  };
+
+  const handleRetryJob = async jobId => {
+    try {
+      notify('Resuming transfer…');
+      const msg = await invoke('retry_transfer_job', { jobId });
+      notify('Transfer complete', msg);
+      loadTransferJobs();
+      if (activePeerId) loadMessages(activePeerId, search, filter);
+    } catch (e) { notify('Retry failed', String(e)); }
+  };
 
   // ContextMeter dataset for the currently viewed folder or Vault
   const usingFolder = (dirListing.breakdown?.total_scanned || 0) > 0;
@@ -890,6 +982,14 @@ export default function App() {
               <button className={`btn btn-nav${view === 'files' ? ' active' : ''}`} onClick={() => { setView('files'); refreshFileManager(); loadSnapshot(); }}>
                 <HardDrive size={16} /> File Manager
               </button>
+              <button className={`btn btn-nav${view === 'queue' ? ' active' : ''}`} onClick={() => { setView('queue'); loadTransferJobs(); }}>
+                <Upload size={16} /> Transfers
+                {Object.values(transfers).filter(t => !t.done).length > 0 && (
+                  <span className="pill pill-accent" style={{ marginLeft: 'auto', fontSize: 10 }}>
+                    {Object.values(transfers).filter(t => !t.done).length}
+                  </span>
+                )}
+              </button>
               <button className={`btn btn-nav${view === 'settings' ? ' active' : ''}`} onClick={() => setView('settings')}>
                 <Settings size={16} /> Settings
               </button>
@@ -971,6 +1071,11 @@ export default function App() {
                                     {speed && !t.done ? ` · ${speed}` : ''}
                                     {eta && !t.done ? ` · ${eta}` : ''}
                                   </span>
+                                  {!t.done && t.direction === 'send' && (
+                                    <button type="button" className="btn-ghost-sm" style={{ padding: '2px 7px' }} title="Pause / Cancel" onClick={() => handleCancelTransfer(t.job_id)}>
+                                      <X size={11} />
+                                    </button>
+                                  )}
                                 </div>
                                 <div className="transfer-bar">
                                   <motion.div
@@ -1247,14 +1352,38 @@ export default function App() {
                           openDir(prev, showHidden, false);
                         }}><ArrowLeft size={14} /></button>
                         <button className="btn" style={{ padding: '7px 10px' }} disabled={!dirListing.parent} onClick={() => openDir(dirListing.parent)}><ArrowUp size={14} /></button>
-                        <div className="fm-path" title={currentDir}>{currentDir || 'Select a drive'}</div>
-                        <input className="input" style={{ width: 150, padding: '7px 12px' }} placeholder="Filter…" value={fileSearch} onChange={e => setFileSearch(e.target.value)} />
+                        <div className="breadcrumbs" title={currentDir}>
+                          {breadcrumbs.length === 0 ? (
+                            <span className="card-desc">Select a drive</span>
+                          ) : (
+                            breadcrumbs.map((c, idx) => (
+                              <React.Fragment key={c.path}>
+                                {idx > 0 && <span className="crumb-sep">›</span>}
+                                <button type="button" className="crumb-btn" onClick={() => openDir(c.path)}>{c.label}</button>
+                              </React.Fragment>
+                            ))
+                          )}
+                        </div>
+                        <button className="btn-ghost-sm" onClick={() => { setNewFolderOpen(true); setNewFolderName(''); }}>+ Folder</button>
+                        <button className={`btn-ghost-sm${fmLayout === 'list' ? ' active' : ''}`} onClick={() => setFmLayout(fmLayout === 'list' ? 'grid' : 'list')}>
+                          {fmLayout === 'list' ? 'Grid' : 'List'}
+                        </button>
+                        <input className="input" style={{ width: 136, padding: '7px 12px' }} placeholder="Filter…" value={fileSearch} onChange={e => setFileSearch(e.target.value)} />
                         {selectedFiles.length > 0 && (
                           <button className="btn btn-primary" onClick={handleSendSelected}><Send size={13} /> Send ({selectedFiles.length})</button>
                         )}
                       </div>
 
-                      <div className="fm-list">
+                      <div className="row-wrap" style={{ padding: '0 2px' }}>
+                        <span className="section-label" style={{ padding: 0 }}>Sort:</span>
+                        {['name', 'size', 'modified', 'type'].map(k => (
+                          <button key={k} className={`btn-ghost-sm${fmSortBy === k ? ' active' : ''}`} onClick={() => handleSortClick(k)}>
+                            {k[0].toUpperCase() + k.slice(1)}{fmSortBy === k ? (fmSortAsc ? ' ↑' : ' ↓') : ''}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className={fmLayout === 'grid' ? 'fm-grid' : 'fm-list'}>
                         {dirError ? (
                           <div className="empty-hint" style={{ color: 'var(--danger)' }}>{dirError}</div>
                         ) : filteredEntries.length === 0 ? (
@@ -1263,6 +1392,33 @@ export default function App() {
                           filteredEntries.map(entry => {
                             const sel = selectedFiles.includes(entry.path);
                             const tagColor = entry.category === 'folder' ? '#ffbf4a' : entry.category === 'video' ? '#688dff' : entry.category === 'image' ? '#3ec8ab' : entry.category === 'document' ? '#ffb254' : '#c68fff';
+                            if (fmLayout === 'grid') {
+                              return (
+                                <div key={entry.path} className={`fm-card${sel ? ' selected' : ''}`}>
+                                  <div className="row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
+                                    <input
+                                      type="checkbox"
+                                      checked={sel}
+                                      onChange={() => setSelectedFiles(prev => sel ? prev.filter(p => p !== entry.path) : [...prev, entry.path])}
+                                    />
+                                    <span className="pill" style={{ background: `${tagColor}26`, color: tagColor, fontSize: 9.5 }}>
+                                      {entry.category === 'folder' ? 'DIR' : (entry.ext || entry.category).slice(0, 4)}
+                                    </span>
+                                  </div>
+                                  <button className="fm-card-name" onClick={() => entry.is_dir ? openDir(entry.path) : invoke('open_path', { path: entry.path }).catch(e => notify('Open failed', String(e)))}>
+                                    {entry.name}
+                                  </button>
+                                  <div className="peer-sub tabular">{entry.is_dir ? 'Folder' : formatBytes(entry.size_bytes)}</div>
+                                  <div className="row-wrap" style={{ gap: 4 }}>
+                                    {activePeerId && (
+                                      <button className="btn-ghost-sm" style={{ padding: '3px 7px' }} onClick={() => invoke('send_paths', { peerId: activePeerId, paths: [entry.path] }).then(msg => notify('Sent!', msg)).catch(e => notify('Send failed', String(e)))}>Send</button>
+                                    )}
+                                    <button className="btn-ghost-sm" style={{ padding: '3px 7px' }} onClick={() => { setRenameTarget(entry); setRenameValue(entry.name); }}>Rename</button>
+                                    <button className="btn-ghost-sm" style={{ padding: '3px 7px' }} onClick={() => setDeleteTarget(entry)}><Trash2 size={11} /></button>
+                                  </div>
+                                </div>
+                              );
+                            }
                             return (
                               <div key={entry.path} className={`fm-row${sel ? ' selected' : ''}`}>
                                 <input
@@ -1272,12 +1428,16 @@ export default function App() {
                                 />
                                 <button className="fm-row-btn" onClick={() => entry.is_dir ? openDir(entry.path) : invoke('open_path', { path: entry.path }).catch(e => notify('Open failed', String(e)))}>
                                   <span className="pill" style={{ background: `${tagColor}26`, color: tagColor, minWidth: 44, textAlign: 'center' }}>
-                                    {entry.category === 'folder' ? 'DIR' : entry.category.slice(0, 3)}
+                                    {entry.category === 'folder' ? 'DIR' : (entry.ext || entry.category).slice(0, 4)}
                                   </span>
                                   <span className="fm-name">{entry.name}</span>
                                   <span className="peer-sub tabular">{entry.is_dir ? 'Folder' : formatBytes(entry.size_bytes)}</span>
                                 </button>
-                                <button className="btn-ghost-sm" onClick={() => invoke('show_in_folder', { path: entry.path }).catch(e => notify('Reveal failed', String(e)))}>Show</button>
+                                {activePeerId && (
+                                  <button className="btn-ghost-sm" onClick={() => invoke('send_paths', { peerId: activePeerId, paths: [entry.path] }).then(msg => notify('Sent!', msg)).catch(e => notify('Send failed', String(e)))}><Send size={11} /></button>
+                                )}
+                                <button className="btn-ghost-sm" onClick={() => { setRenameTarget(entry); setRenameValue(entry.name); }}>Rename</button>
+                                <button className="btn-ghost-sm" title="Delete" onClick={() => setDeleteTarget(entry)}><Trash2 size={11} /></button>
                               </div>
                             );
                           })
@@ -1296,6 +1456,67 @@ export default function App() {
                         {state.vault_root && <button className="btn-ghost-sm" onClick={() => invoke('open_path', { path: state.vault_root }).catch(e => notify('Open failed', String(e)))}><FolderOpen size={11} /> Open</button>}
                       </div>
                     </div>
+                  </div>
+                </motion.section>
+              )}
+
+              {view === 'queue' && (
+                <motion.section key="queue" className="page-scroll" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.22 }}>
+                  <div className="page-header">
+                    <div>
+                      <h1 className="page-title">Transfers</h1>
+                      <p className="page-subtitle">Active streams &amp; resumable history — paused or dropped transfers resume from the last verified chunk.</p>
+                    </div>
+                    <button className="btn" onClick={loadTransferJobs}><RefreshCw size={14} /> Refresh</button>
+                  </div>
+
+                  {Object.values(transfers).length > 0 && (
+                    <div className="glass-card connect-card">
+                      <h2 className="card-title">Live Now</h2>
+                      {Object.values(transfers).map(t => {
+                        const pct = t.total_bytes > 0 ? Math.min(100, Math.round((t.bytes_done / t.total_bytes) * 100)) : 100;
+                        return (
+                          <div key={t.job_id} className="transfer-strip">
+                            <div className="transfer-top">
+                              <span className={`pill ${t.done ? 'pill-pass' : 'pill-accent'}`}>{t.done ? (t.direction === 'send' ? 'Sent' : 'Received') : (t.direction === 'send' ? 'Sending' : 'Receiving')}</span>
+                              <span className="transfer-name">{t.filename}</span>
+                              <span className="bubble-meta tabular">{pct}% · {formatBytes(t.bytes_done)} / {formatBytes(t.total_bytes)} {formatSpeed(t.bytes_per_sec)}</span>
+                              {!t.done && t.direction === 'send' && (
+                                <button className="btn-ghost-sm" onClick={() => handleCancelTransfer(t.job_id)}>Pause</button>
+                              )}
+                            </div>
+                            <div className="transfer-bar"><div className="transfer-bar-fill" style={{ width: `${pct}%` }} /></div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="glass-card connect-card">
+                    <h2 className="card-title">Transfer History &amp; Resumable Queue</h2>
+                    {transferJobs.length === 0 ? (
+                      <div className="empty-hint">No transfers recorded yet.</div>
+                    ) : (
+                      transferJobs.map(j => {
+                        const pct = j.total_bytes > 0 ? Math.min(100, Math.round((j.bytes_verified / j.total_bytes) * 100)) : 100;
+                        const canRetry = j.direction === 'send' && j.status !== 'done' && j.local_path;
+                        return (
+                          <div key={j.job_id} className="queue-row">
+                            <div className="peer-meta">
+                              <div className="peer-name">{j.rel_path}</div>
+                              <div className="peer-sub tabular">
+                                {j.direction.toUpperCase()} · {j.peer_name} · {formatBytes(j.bytes_verified)} / {formatBytes(j.total_bytes)} ({pct}%)
+                              </div>
+                            </div>
+                            <span className={`pill ${j.status === 'done' ? 'pill-pass' : j.status === 'failed' ? 'pill-fail' : 'pill-warn'}`}>{j.status}</span>
+                            {canRetry && <button className="btn-ghost-sm" onClick={() => handleRetryJob(j.job_id)}>Resume</button>}
+                            <button className="btn-ghost-sm" title="Remove entry" onClick={() => invoke('delete_transfer_job', { jobId: j.job_id }).then(loadTransferJobs)}>
+                              <Trash2 size={11} />
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </motion.section>
               )}
@@ -1521,6 +1742,56 @@ export default function App() {
           </main>
         </div>
       )}
+
+      {/* Safe CRUD Modals (New Folder, Rename, Delete via AgentGate) */}
+      <AnimatePresence>
+        {newFolderOpen && (
+          <motion.div className="modal-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <div className="glass-card connect-card" style={{ width: 380 }}>
+              <h3 className="card-title">Create New Folder</h3>
+              <p className="card-desc mono" style={{ wordBreak: 'break-all' }}>{currentDir}</p>
+              <input className="input" autoFocus placeholder="Folder name" value={newFolderName} onChange={e => setNewFolderName(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleCreateFolder()} />
+              <div className="row-wrap" style={{ justifyContent: 'flex-end' }}>
+                <button className="btn" onClick={() => setNewFolderOpen(false)}>Cancel</button>
+                <button className="btn btn-primary" onClick={handleCreateFolder}>Create</button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+        {renameTarget && (
+          <motion.div className="modal-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <div className="glass-card connect-card" style={{ width: 380 }}>
+              <h3 className="card-title">Rename Item</h3>
+              <input className="input" autoFocus value={renameValue} onChange={e => setRenameValue(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleRenameSubmit()} />
+              <div className="row-wrap" style={{ justifyContent: 'flex-end' }}>
+                <button className="btn" onClick={() => setRenameTarget(null)}>Cancel</button>
+                <button className="btn btn-primary" onClick={handleRenameSubmit}>Rename</button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+        {deleteTarget && (
+          <motion.div className="modal-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <AgentGate
+              title={`Delete "${deleteTarget.name}"?`}
+              description={deleteTarget.is_dir ? 'This permanently deletes the folder and everything inside it.' : 'This permanently removes the file from disk.'}
+              showScope={false}
+              reversible={false}
+              allowLabel="Delete Permanently"
+              denyLabel="Cancel"
+              folderColor="#df554e"
+              surfaceColor="var(--surface-gate)"
+              color="var(--text-primary)"
+              width={396}
+              radius={24}
+              onDecision={decision => {
+                if (decision === 'allow') handleConfirmDelete();
+                else setDeleteTarget(null);
+              }}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Drag & Drop Frosted Overlay */}
       <AnimatePresence>

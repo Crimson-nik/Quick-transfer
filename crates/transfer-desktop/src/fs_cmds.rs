@@ -25,6 +25,8 @@ pub struct DirEntryItem {
     pub path: String,
     pub is_dir: bool,
     pub size_bytes: u64,
+    pub modified_secs: u64,
+    pub ext: String,
     pub category: String,
 }
 
@@ -256,6 +258,18 @@ pub fn list_directory(path: &str, show_hidden: bool) -> Result<DirListing, Strin
         } else {
             meta.as_ref().map_or(0, |m| m.len())
         };
+        let modified_secs = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        let ext = if is_dir {
+            String::new()
+        } else {
+            name.rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .unwrap_or_default()
+        };
         let cat = categorize(&name, is_dir);
         if !is_dir {
             breakdown.total_scanned = breakdown.total_scanned.saturating_add(size_bytes);
@@ -271,6 +285,8 @@ pub fn list_directory(path: &str, show_hidden: bool) -> Result<DirListing, Strin
             path: p.to_string_lossy().to_string(),
             is_dir,
             size_bytes,
+            modified_secs,
+            ext,
             category: cat.to_owned(),
         });
     }
@@ -291,7 +307,16 @@ pub fn list_directory(path: &str, show_hidden: bool) -> Result<DirListing, Strin
 
 pub fn scan_vault_breakdown(vault_root: &Path) -> StorageBreakdown {
     let mut out = StorageBreakdown::default();
-    let mut stack = vec![vault_root.join("media")];
+    let mut stack = vec![
+        vault_root.join("Images"),
+        vault_root.join("Videos"),
+        vault_root.join("Documents"),
+        vault_root.join("Audio"),
+        vault_root.join("Archives"),
+        vault_root.join("Apps"),
+        vault_root.join("Other"),
+        vault_root.join("media"),
+    ];
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -321,4 +346,57 @@ pub fn scan_vault_breakdown(vault_root: &Path) -> StorageBreakdown {
         }
     }
     out
+}
+
+fn validate_single_segment(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return Err("Enter a valid name.".to_owned());
+    }
+    if trimmed.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+        return Err("Name cannot contain / \\ : * ? \" < > |".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn create_folder(parent: &str, name: &str) -> Result<String, String> {
+    let safe = validate_single_segment(name)?;
+    let target = Path::new(parent).join(safe);
+    if target.exists() {
+        return Err("A file or folder with that name already exists.".to_owned());
+    }
+    std::fs::create_dir_all(&target).map_err(|e| format!("Could not create folder: {e}"))?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+pub fn rename_entry(path: &str, new_name: &str) -> Result<String, String> {
+    let safe = validate_single_segment(new_name)?;
+    let src = Path::new(path);
+    if !src.exists() {
+        return Err("Item no longer exists.".to_owned());
+    }
+    let Some(parent) = src.parent() else {
+        return Err("Cannot rename a drive root.".to_owned());
+    };
+    let dest = parent.join(safe);
+    if dest.exists() {
+        return Err("Another item already has that name.".to_owned());
+    }
+    std::fs::rename(src, &dest).map_err(|e| format!("Could not rename item: {e}"))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+pub fn delete_entry(path: &str) -> Result<(), String> {
+    let target = Path::new(path);
+    if !target.exists() {
+        return Err("Item no longer exists.".to_owned());
+    }
+    if target.parent().is_none() {
+        return Err("Refusing to delete a drive root.".to_owned());
+    }
+    if target.is_dir() {
+        std::fs::remove_dir_all(target).map_err(|e| format!("Could not delete folder: {e}"))
+    } else {
+        std::fs::remove_file(target).map_err(|e| format!("Could not delete file: {e}"))
+    }
 }

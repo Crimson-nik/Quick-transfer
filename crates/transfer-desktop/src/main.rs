@@ -26,7 +26,7 @@ use transfer_protocol::{
     extract_otp_code, ChatMessageKind, ClipboardKind, ClipboardPayload, ConflictPolicy,
     PairRequestStatus, PendingPairRequestView, QrPairingPayload, DEFAULT_PORT,
 };
-use transfer_storage::{ChatMessage, ChatThreadSummary, ExportMode, TrustedPeer};
+use transfer_storage::{ChatMessage, ChatThreadSummary, ExportMode, TransferJob, TrustedPeer};
 
 #[derive(Debug, Clone)]
 struct DesktopConfig {
@@ -212,6 +212,7 @@ struct AppState {
     startup_error: Mutex<Option<String>>,
     config: Mutex<DesktopConfig>,
     event_cancel: Mutex<CancellationToken>,
+    active_cancels: Mutex<HashMap<String, CancellationToken>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -513,6 +514,21 @@ async fn send_paths_internal(
     let mut failed = 0usize;
     let mut last_err: Option<String> = None;
 
+    let register_cancel = |key: &str, token: &CancellationToken| {
+        if let Some(state) = app.try_state::<AppState>() {
+            if let Ok(mut map) = state.active_cancels.lock() {
+                map.insert(key.to_owned(), token.clone());
+            }
+        }
+    };
+    let unregister_cancel = |key: &str| {
+        if let Some(state) = app.try_state::<AppState>() {
+            if let Ok(mut map) = state.active_cancels.lock() {
+                map.remove(key);
+            }
+        }
+    };
+
     let emit_progress = |app_h: &AppHandle, pid: &str, p: transfer_core::TransferProgress| {
         let eta = if p.bytes_per_sec > 1.0 && p.total_bytes > p.bytes_sent {
             Some(((p.total_bytes - p.bytes_sent) as f64 / p.bytes_per_sec).ceil() as u64)
@@ -537,9 +553,19 @@ async fn send_paths_internal(
     };
 
     for path in paths {
+        let cancel_tok = CancellationToken::new();
+        let fallback_key = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "transfer".to_owned());
+        register_cancel(&fallback_key, &cancel_tok);
+        let registered_job = Arc::new(Mutex::new(None::<String>));
+
         if path.is_dir() {
             let app_c = app.clone();
             let pid_c = peer_id.to_owned();
+            let reg_c = Arc::clone(&registered_job);
+            let tok_c = cancel_tok.clone();
             let mut last_emit = Instant::now() - Duration::from_secs(1);
             match send_directory(
                 &engine.identity,
@@ -551,8 +577,18 @@ async fn send_paths_internal(
                     conflict_policy,
                     ..Default::default()
                 },
-                CancellationToken::new(),
+                cancel_tok.clone(),
                 |p| {
+                    if let Ok(mut g) = reg_c.lock() {
+                        if g.as_deref() != Some(p.job_id.as_str()) {
+                            *g = Some(p.job_id.clone());
+                            if let Some(st) = app_c.try_state::<AppState>() {
+                                if let Ok(mut map) = st.active_cancels.lock() {
+                                    map.insert(p.job_id.clone(), tok_c.clone());
+                                }
+                            }
+                        }
+                    }
                     let now = Instant::now();
                     if now.duration_since(last_emit).as_millis() >= 120 || p.bytes_sent >= p.total_bytes {
                         last_emit = now;
@@ -576,6 +612,8 @@ async fn send_paths_internal(
         } else if path.is_file() {
             let app_c = app.clone();
             let pid_c = peer_id.to_owned();
+            let reg_c = Arc::clone(&registered_job);
+            let tok_c = cancel_tok.clone();
             let mut last_emit = Instant::now() - Duration::from_secs(1);
             match send_file(
                 &engine.identity,
@@ -588,8 +626,18 @@ async fn send_paths_internal(
                     conflict_policy,
                     ..Default::default()
                 },
-                CancellationToken::new(),
+                cancel_tok.clone(),
                 |p| {
+                    if let Ok(mut g) = reg_c.lock() {
+                        if g.as_deref() != Some(p.job_id.as_str()) {
+                            *g = Some(p.job_id.clone());
+                            if let Some(st) = app_c.try_state::<AppState>() {
+                                if let Ok(mut map) = st.active_cancels.lock() {
+                                    map.insert(p.job_id.clone(), tok_c.clone());
+                                }
+                            }
+                        }
+                    }
                     let now = Instant::now();
                     if now.duration_since(last_emit).as_millis() >= 120 || p.bytes_sent >= p.total_bytes {
                         last_emit = now;
@@ -624,6 +672,12 @@ async fn send_paths_internal(
                 }
             }
         }
+        unregister_cancel(&fallback_key);
+        if let Ok(g) = registered_job.lock() {
+            if let Some(jid) = g.as_deref() {
+                unregister_cancel(jid);
+            }
+        };
     }
 
     if files_sent == 0 && skipped == 0 && failed > 0 {
@@ -1531,6 +1585,7 @@ async fn probe_peers(state: State<'_, AppState>) -> Result<Vec<PeerPresence>, St
     let mut handles = Vec::new();
 
     for peer in peers {
+        let identity = engine.identity.clone();
         let storage = Arc::clone(&engine.storage);
         let candidate = discovered
             .iter()
@@ -1561,6 +1616,8 @@ async fn probe_peers(state: State<'_, AppState>) -> Result<Vec<PeerPresence>, St
                         updated.last_port = Some(addr.port());
                         let _ = store.upsert_peer(&updated);
                     }
+                    // Auto-flush queued offline messages whenever peer comes online
+                    let _ = flush_queued_messages(&identity, &storage, &peer, addr).await;
                     PeerPresence {
                         device_id: peer.device_id,
                         online: true,
@@ -1587,6 +1644,85 @@ async fn probe_peers(state: State<'_, AppState>) -> Result<Vec<PeerPresence>, St
         }
     }
     Ok(out)
+}
+
+#[tauri::command]
+fn cancel_transfer(state: State<'_, AppState>, job_id: String) -> bool {
+    if let Ok(map) = state.active_cancels.lock() {
+        if let Some(tok) = map.get(&job_id) {
+            tok.cancel();
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn list_transfer_jobs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<TransferJob>, String> {
+    let engine = get_engine(&state)?;
+    let store = engine
+        .storage
+        .lock()
+        .map_err(|_| "Storage lock poisoned.".to_owned())?;
+    store
+        .list_jobs(limit.unwrap_or(40))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_transfer_job(state: State<'_, AppState>, job_id: String) -> Result<bool, String> {
+    let engine = get_engine(&state)?;
+    let store = engine
+        .storage
+        .lock()
+        .map_err(|_| "Storage lock poisoned.".to_owned())?;
+    store.delete_job(&job_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn retry_transfer_job(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+) -> Result<String, String> {
+    let engine = get_engine(&state)?;
+    let job = {
+        let store = engine
+            .storage
+            .lock()
+            .map_err(|_| "Storage lock poisoned.".to_owned())?;
+        store
+            .get_job(&job_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "Transfer job not found.".to_owned())?
+    };
+    let Some(local_path) = job.local_path else {
+        return Err("Original file path is unavailable for retry.".to_owned());
+    };
+    let policy = state
+        .config
+        .lock()
+        .map(|c| parse_conflict_policy(&c.conflict_policy))
+        .unwrap_or_default();
+    send_paths_internal(&app, &engine, &job.peer_id, vec![PathBuf::from(local_path)], policy).await
+}
+
+#[tauri::command]
+fn create_folder(parent: String, name: String) -> Result<String, String> {
+    fs_cmds::create_folder(&parent, &name)
+}
+
+#[tauri::command]
+fn rename_entry(path: String, new_name: String) -> Result<String, String> {
+    fs_cmds::rename_entry(&path, &new_name)
+}
+
+#[tauri::command]
+fn delete_entry(path: String) -> Result<(), String> {
+    fs_cmds::delete_entry(&path)
 }
 
 #[tauri::command]
@@ -1646,6 +1782,7 @@ fn main() {
             startup_error: Mutex::new(None),
             config: Mutex::new(load_config()),
             event_cancel: Mutex::new(CancellationToken::new()),
+            active_cancels: Mutex::new(HashMap::new()),
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -1726,6 +1863,13 @@ fn main() {
             reconnect_peer,
             probe_peers,
             forget_peer,
+            cancel_transfer,
+            list_transfer_jobs,
+            delete_transfer_job,
+            retry_transfer_job,
+            create_folder,
+            rename_entry,
+            delete_entry,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuickTransfer Desktop");

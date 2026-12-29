@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-29 (**New Silk-Wave Logo, Zero-Flash Theme, `0xc0000142` Fix, Inline Image Previews, Android `MediaStore` Downloads/Open, & Phase 3b Conflict Policy** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
-**Current Phase**: **Phase 3b partial + QA Polish DONE** — Replaced PC & Android app icons with the magenta-to-violet silk-wave `X` logo, eliminated PC startup blue→theme flash (`localStorage` + synchronous inline `<head>` script), fixed `explorer.exe 0xc0000142` via `rundll32.exe` + `In Files` built-in jump + inline image previews (`get_media_preview`), fixed Android `Save to Downloads` (`MediaStore.Downloads` + `MediaScannerConnection` + visible `Toast` + `Open` via `FileProvider`), added **Duplicate File Handling** (`Auto-rename`/`Skip`/`Overwrite`) in PC Settings, updated `REQUIREMENTS.md` & `graphify-out/` (`1,224 nodes, 2,751 edges, 58 communities`). Windows Firewall deferred per user.
+**Last Updated**: 2026-12-29 (**Identical Logo Parity, Phase 3c Queue/Cancel/Auto-Flush, Phase 4 PC File Manager CRUD, & Android Files Tab** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
+**Current Phase**: **Core Features Ready (ready for UI refinement pass next!)** — Identical PC ↔ Android logo (verified side-by-side), Pause/Cancel/Retry transfer queue (`active_cancels` + `Transfers` view), auto-flush queued messages on reconnect, full PC File Manager CRUD (breadcrumbs, sort by Name/Size/Modified/Type, List/Grid, New Folder, Rename, Delete via `AgentGate`, fixed `scan_vault_breakdown`), Android **`Files` tab** + clipboard send + cancel transfer + live Notifications/Battery permissions, updated `REQUIREMENTS.md` & `graphify-out/` (`1,246 nodes, 2,854 edges, 66 communities`).
 
 ---
 

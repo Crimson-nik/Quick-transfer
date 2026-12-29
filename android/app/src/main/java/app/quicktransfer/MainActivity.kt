@@ -1,7 +1,9 @@
 package app.quicktransfer
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
@@ -9,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.MimeTypeMap
@@ -27,6 +30,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -255,8 +259,13 @@ fun QuickTransferScreen(
 ) {
     val scope = rememberCoroutineScope()
     var engineReady by remember { mutableStateOf(false) }
-    var tab by remember { mutableIntStateOf(0) } // 0=Devices, 1=Connect, 2=Settings
+    var tab by remember { mutableIntStateOf(0) } // 0=Devices, 1=Files, 2=Connect, 3=Settings
     var selectedPeer by remember { mutableStateOf<PeerItem?>(null) }
+    val internalRoot = remember { Environment.getExternalStorageDirectory() }
+    var currentFolder by remember { mutableStateOf(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)) }
+    var folderEntries by remember { mutableStateOf<List<File>>(emptyList()) }
+    var selectedLocalPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var folderRefreshTick by remember { mutableIntStateOf(0) }
     var peers by remember { mutableStateOf<List<PeerItem>>(emptyList()) }
     var discovered by remember { mutableStateOf<List<DiscoveredItem>>(emptyList()) }
     var pendingPairs by remember { mutableStateOf<List<PendingPairItem>>(emptyList()) }
@@ -270,6 +279,21 @@ fun QuickTransferScreen(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true,
         )
     }
+    var hasNotifPerm by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } else true,
+        )
+    }
+    var batteryUnrestricted by remember {
+        mutableStateOf(
+            runCatching {
+                val pm = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
+                pm.isIgnoringBatteryOptimizations(activity.packageName)
+            }.getOrDefault(false),
+        )
+    }
     val (appVersionCode, appVersionName) = remember { UpdateChecker.currentVersion(activity) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var updateStatus by remember { mutableStateOf("v$appVersionName (build $appVersionCode)") }
@@ -280,8 +304,17 @@ fun QuickTransferScreen(
 
     DisposableEffect(activity) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                hasAllFilesAccess = Environment.isExternalStorageManager()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    hasAllFilesAccess = Environment.isExternalStorageManager()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    hasNotifPerm = ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                }
+                batteryUnrestricted = runCatching {
+                    val pm = activity.getSystemService(Context.POWER_SERVICE) as PowerManager
+                    pm.isIgnoringBatteryOptimizations(activity.packageName)
+                }.getOrDefault(false)
             }
         }
         activity.lifecycle.addObserver(observer)
@@ -466,7 +499,7 @@ fun QuickTransferScreen(
                 tab = 0
             } else {
                 setStatus(parseError(raw, "Could not connect. Check Wi-Fi/hotspot and PC firewall."), error = true)
-                tab = 1
+                tab = 2
             }
         }
     }
@@ -494,6 +527,22 @@ fun QuickTransferScreen(
             launchQrScanner()
         } else {
             setStatus("Camera permission denied. Use Nearby Devices or paste the link instead.", error = true)
+        }
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasNotifPerm = granted
+    }
+
+    LaunchedEffect(tab, currentFolder, folderRefreshTick) {
+        if (tab == 1) {
+            folderEntries = runCatching {
+                val list = currentFolder.listFiles()?.toList() ?: emptyList()
+                list.filter { !it.name.startsWith(".") }
+                    .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
+            }.getOrDefault(emptyList())
         }
     }
 
@@ -791,13 +840,19 @@ fun QuickTransferScreen(
                     )
                     NavigationBarItem(
                         selected = tab == 1,
-                        onClick = { tab = 1; refreshQr(); refreshDiscovered(); refreshLocalIps() },
+                        onClick = { tab = 1; folderRefreshTick++ },
+                        icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                        label = { Text("Files") },
+                    )
+                    NavigationBarItem(
+                        selected = tab == 2,
+                        onClick = { tab = 2; refreshQr(); refreshDiscovered(); refreshLocalIps() },
                         icon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
                         label = { Text("Connect") },
                     )
                     NavigationBarItem(
-                        selected = tab == 2,
-                        onClick = { tab = 2 },
+                        selected = tab == 3,
+                        onClick = { tab = 3 },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("Settings") },
                     )
@@ -912,6 +967,19 @@ fun QuickTransferScreen(
                                         }
                                         Text(t.filename, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f))
                                         Text("$pct%", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = tokens.accent)
+                                        if (!t.done && t.direction == "send") {
+                                            IconButton(
+                                                modifier = Modifier.size(24.dp),
+                                                onClick = {
+                                                    scope.launch {
+                                                        QuickTransferBridge.cancelTransfer(t.jobId)
+                                                        Toast.makeText(activity, "Transfer paused — chunks saved for resume.", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                },
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = "Pause", modifier = Modifier.size(16.dp))
+                                            }
+                                        }
                                     }
                                     LinearProgressIndicator(
                                         progress = { animFrac },
@@ -1020,11 +1088,26 @@ fun QuickTransferScreen(
                 Spacer(Modifier.height(8.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     IconButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
                         Icon(Icons.Default.AttachFile, contentDescription = "Send file")
+                    }
+                    IconButton(onClick = {
+                        scope.launch {
+                            val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
+                            if (clipText.isBlank()) {
+                                Toast.makeText(activity, "Clipboard is empty.", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val res = QuickTransferBridge.sendClipboardText(peer.deviceId, clipText)
+                                val ok = runCatching { JSONObject(res).optBoolean("ok") }.getOrDefault(false)
+                                Toast.makeText(activity, if (ok) "Clipboard sent to ${peer.displayName}!" else "Could not send clipboard.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = "Send clipboard")
                     }
                     OutlinedTextField(
                         value = msgInput,
@@ -1049,7 +1132,7 @@ fun QuickTransferScreen(
             } else {
                 // Inline status / error banner visible on ALL tabs (especially Connect!)
                 val updBanner = availableUpdate
-                if (updBanner != null && tab != 2) {
+                if (updBanner != null && tab != 3) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = tokens.accent.copy(alpha = 0.16f),
@@ -1119,7 +1202,7 @@ fun QuickTransferScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                                     )
-                                    Button(onClick = { tab = 1; refreshDiscovered(); refreshLocalIps() }) {
+                                    Button(onClick = { tab = 2; refreshDiscovered(); refreshLocalIps() }) {
                                         Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("Connect a Device")
@@ -1165,6 +1248,146 @@ fun QuickTransferScreen(
                     }
 
                     1 -> {
+                        val quickRoots = remember(vaultDir) {
+                            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                            listOf(
+                                "Downloads" to dl,
+                                "QT Saved" to File(dl, "QuickTransfer"),
+                                "App Vault" to File(vaultDir),
+                                "Documents" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+                                "Pictures" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                                "Movies" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                                "Internal" to internalRoot,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Files", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                                if (selectedLocalPaths.isNotEmpty() && peers.isNotEmpty()) {
+                                    Button(onClick = {
+                                        val targetPeer = peers.first()
+                                        val paths = selectedLocalPaths.toList()
+                                        selectedLocalPaths = emptySet()
+                                        scope.launch {
+                                            Toast.makeText(activity, "Sending ${paths.size} item(s) to ${targetPeer.displayName}…", Toast.LENGTH_SHORT).show()
+                                            for (fp in paths) {
+                                                QuickTransferBridge.sendFile(targetPeer.deviceId, fp)
+                                            }
+                                            Toast.makeText(activity, "Sent ${paths.size} item(s)!", Toast.LENGTH_SHORT).show()
+                                            selectedPeer = targetPeer
+                                            refreshMessages(targetPeer.deviceId)
+                                        }
+                                    }) { Text("Send (${selectedLocalPaths.size})") }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                quickRoots.forEach { (label, dir) ->
+                                    val active = currentFolder.absolutePath == dir.absolutePath
+                                    OutlinedButton(
+                                        border = BorderStroke(1.dp, if (active) tokens.accent else cardBorderColor),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        onClick = {
+                                            dir.mkdirs()
+                                            currentFolder = dir
+                                            selectedLocalPaths = emptySet()
+                                        },
+                                    ) { Text(label, fontSize = 11.5.sp) }
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = glassBorder,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    IconButton(
+                                        enabled = currentFolder.parentFile != null,
+                                        onClick = {
+                                            currentFolder.parentFile?.let {
+                                                currentFolder = it
+                                                selectedLocalPaths = emptySet()
+                                            }
+                                        },
+                                    ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up") }
+                                    Text(
+                                        currentFolder.absolutePath,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        color = tokens.muted,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(onClick = { folderRefreshTick++ }) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                                    }
+                                }
+                            }
+                            if (folderEntries.isEmpty()) {
+                                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        if (hasAllFilesAccess) "Folder is empty."
+                                        else "Grant All Files Access in Settings to browse all folders.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.muted,
+                                    )
+                                }
+                            } else {
+                                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(folderEntries, key = { it.absolutePath }) { f ->
+                                        val isChecked = f.absolutePath in selectedLocalPaths
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isChecked) tokens.accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                                            border = if (isChecked) BorderStroke(1.dp, tokens.accent) else glassBorder,
+                                            modifier = Modifier.fillMaxWidth().clickable {
+                                                if (f.isDirectory) {
+                                                    currentFolder = f
+                                                    selectedLocalPaths = emptySet()
+                                                } else {
+                                                    val err = openLocalFileOnAndroid(activity, f.absolutePath, f.name)
+                                                    if (err != null) Toast.makeText(activity, err, Toast.LENGTH_LONG).show()
+                                                }
+                                            },
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            ) {
+                                                if (f.isFile) {
+                                                    Checkbox(
+                                                        checked = isChecked,
+                                                        onCheckedChange = { ck ->
+                                                            selectedLocalPaths = if (ck) selectedLocalPaths + f.absolutePath
+                                                            else selectedLocalPaths - f.absolutePath
+                                                        },
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Default.Folder, contentDescription = null, tint = tokens.accent, modifier = Modifier.padding(horizontal = 12.dp))
+                                                }
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(f.name, fontWeight = FontWeight.Medium, fontSize = 13.5.sp, maxLines = 1)
+                                                    Text(
+                                                        if (f.isDirectory) "Folder" else formatBytes(f.length()),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = tokens.muted,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    2 -> {
                         Column(
                             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1357,7 +1580,7 @@ fun QuickTransferScreen(
                         }
                     }
 
-                    2 -> {
+                    3 -> {
                         Column(
                             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1490,6 +1713,53 @@ fun QuickTransferScreen(
                                     }
                                 }
                             }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("Notifications", fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                if (hasNotifPerm) "Enabled — background transfer alerts active."
+                                                else "Shows transfer progress when screen locks.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.muted,
+                                            )
+                                        }
+                                        if (hasNotifPerm) {
+                                            Icon(Icons.Default.CheckCircle, contentDescription = "Granted", tint = Color(0xFF14B87A))
+                                        } else {
+                                            OutlinedButton(onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Allow") }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Background Battery", fontWeight = FontWeight.SemiBold)
+                                        Text(
+                                            if (batteryUnrestricted) "Unrestricted — large transfers stay alive."
+                                            else "Allow unrestricted battery so large transfers never stop.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.muted,
+                                        )
+                                    }
+                                    if (batteryUnrestricted) {
+                                        Icon(Icons.Default.CheckCircle, contentDescription = "Unrestricted", tint = Color(0xFF14B87A))
+                                    } else {
+                                        OutlinedButton(onClick = {
+                                            runCatching {
+                                                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                                    data = Uri.parse("package:${activity.packageName}")
+                                                }
+                                                activity.startActivity(intent)
+                                            }
+                                        }) { Text("Allow") }
+                                    }
+                                }
+                            }
+
                             Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {

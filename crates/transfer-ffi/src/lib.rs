@@ -42,6 +42,11 @@ struct TransferProgressItem {
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static ENGINE: OnceLock<Mutex<Option<Arc<QuickTransferEngine>>>> = OnceLock::new();
 static PROGRESS: OnceLock<Mutex<HashMap<String, TransferProgressItem>>> = OnceLock::new();
+static CANCEL_MAP: OnceLock<Mutex<HashMap<String, CancellationToken>>> = OnceLock::new();
+
+fn cancel_map() -> &'static Mutex<HashMap<String, CancellationToken>> {
+    CANCEL_MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 fn progress_map() -> &'static Mutex<HashMap<String, TransferProgressItem>> {
     PROGRESS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -607,7 +612,18 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendFile
             Ok((addr, peer)) => {
                 let p = PathBuf::from(&path_str);
                 let pid_copy = pid.clone();
-                match rt().block_on(send_file(
+                let cancel_tok = CancellationToken::new();
+                let fname_key = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "file".to_owned());
+                if let Ok(mut cm) = cancel_map().lock() {
+                    cm.insert(fname_key.clone(), cancel_tok.clone());
+                }
+                let tracked_job = Arc::new(Mutex::new(None::<String>));
+                let tracked_c = Arc::clone(&tracked_job);
+                let tok_c = cancel_tok.clone();
+                let res = rt().block_on(send_file(
                     &engine.identity,
                     &engine.storage,
                     &peer,
@@ -618,8 +634,16 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendFile
                         conflict_policy: ConflictPolicy::AutoRename,
                         ..Default::default()
                     },
-                    CancellationToken::new(),
+                    cancel_tok,
                     move |prog| {
+                        if let Ok(mut g) = tracked_c.lock() {
+                            if g.as_deref() != Some(prog.job_id.as_str()) {
+                                *g = Some(prog.job_id.clone());
+                                if let Ok(mut cm) = cancel_map().lock() {
+                                    cm.insert(prog.job_id.clone(), tok_c.clone());
+                                }
+                            }
+                        }
                         let eta = if prog.bytes_per_sec > 1.0 && prog.total_bytes > prog.bytes_sent {
                             ((prog.total_bytes - prog.bytes_sent) as f64 / prog.bytes_per_sec).ceil() as u64
                         } else {
@@ -639,7 +663,16 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendFile
                             updated_at: Instant::now(),
                         });
                     },
-                )) {
+                ));
+                if let Ok(mut cm) = cancel_map().lock() {
+                    cm.remove(&fname_key);
+                    if let Ok(g) = tracked_job.lock() {
+                        if let Some(jid) = g.as_deref() {
+                            cm.remove(jid);
+                        }
+                    }
+                }
+                match res {
                     Ok(res) => {
                         let name = res.rel_path.rsplit('/').next().unwrap_or(&res.rel_path).to_owned();
                         record_progress(TransferProgressItem {
@@ -776,6 +809,12 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeCheckPee
                                     updated.last_port = Some(addr.port());
                                     let _ = store.upsert_peer(&updated);
                                 }
+                                let _ = rt().block_on(flush_queued_messages(
+                                    &engine.identity,
+                                    &engine.storage,
+                                    &peer,
+                                    addr,
+                                ));
                                 json_ok(serde_json::json!({
                                     "online": true,
                                     "latency_ms": ms,
@@ -827,5 +866,95 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeCategory
     jni_guard(&mut env, |env| {
         let name = get_str(env, &filename).unwrap_or_default();
         json_ok(category_folder(&name))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeCancelTransfer(
+    mut env: JNIEnv,
+    _class: JClass,
+    job_id: JString,
+) -> jstring {
+    jni_guard(&mut env, |env| {
+        let jid = get_str(env, &job_id).unwrap_or_default();
+        let found = cancel_map()
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&jid).cloned())
+            .map(|tok| {
+                tok.cancel();
+                true
+            })
+            .unwrap_or(false);
+        json_ok(found)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeListJobs(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    jni_guard(&mut env, |_| match get_engine() {
+        Ok(engine) => match engine.storage.lock() {
+            Ok(store) => match store.list_jobs(30) {
+                Ok(jobs) => json_ok(jobs),
+                Err(e) => json_err(e.to_string()),
+            },
+            Err(_) => json_err("Storage busy."),
+        },
+        Err(e) => json_err(e),
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendClipboardText(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id: JString,
+    text: JString,
+) -> jstring {
+    jni_guard(&mut env, |env| {
+        let pid = match get_str(env, &peer_id) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        let body = match get_str(env, &text) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            return json_err("Clipboard is empty.");
+        }
+        let kind = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            transfer_protocol::ClipboardKind::Url
+        } else {
+            transfer_protocol::ClipboardKind::Text
+        };
+        let payload = transfer_protocol::ClipboardPayload {
+            kind,
+            text: Some(body),
+            image_base64: None,
+            mime_type: Some("text/plain".into()),
+            auto_open_url: false,
+        };
+        match get_engine().and_then(|e| {
+            let p = find_peer(&e, &pid)?;
+            let a = peer_addr(&p)?;
+            Ok((e, p, a))
+        }) {
+            Ok((engine, peer, addr)) => match rt().block_on(transfer_core::send_clipboard(
+                &engine.identity,
+                &engine.storage,
+                &peer,
+                addr,
+                &payload,
+            )) {
+                Ok(()) => json_ok(true),
+                Err(e) => json_err(e.to_string()),
+            },
+            Err(e) => json_err(e),
+        }
     })
 }

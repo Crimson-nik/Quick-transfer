@@ -33,6 +33,9 @@ object QuickTransferBridge {
     external fun nativeCheckPeerOnline(peerId: String): String
     external fun nativeForgetPeer(peerId: String): String
     external fun nativeCategoryFolder(filename: String): String
+    external fun nativeCancelTransfer(jobId: String): String
+    external fun nativeListJobs(): String
+    external fun nativeSendClipboardText(peerId: String, text: String): String
 
     suspend fun start(displayName: String, vaultDir: String): String =
         withContext(Dispatchers.IO) { nativeStart(displayName, vaultDir) }
@@ -89,4 +92,13 @@ object QuickTransferBridge {
 
     suspend fun categoryFolder(filename: String): String =
         withContext(Dispatchers.IO) { nativeCategoryFolder(filename) }
+
+    suspend fun cancelTransfer(jobId: String): String =
+        withContext(Dispatchers.IO) { nativeCancelTransfer(jobId) }
+
+    suspend fun listJobs(): String =
+        withContext(Dispatchers.IO) { nativeListJobs() }
+
+    suspend fun sendClipboardText(peerId: String, text: String): String =
+        withContext(Dispatchers.IO) { nativeSendClipboardText(peerId, text) }
 }
