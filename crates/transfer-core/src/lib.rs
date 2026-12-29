@@ -26,7 +26,8 @@ pub use identity::{
 pub use pairing::PairingManager;
 pub use server::{start_https_server, EngineEvent, ServerState};
 pub use vault::{
-    compute_file_blake3, compute_header_blake3, guess_mime_type, ExportResult, Vault,
+    category_folder, compute_file_blake3, compute_header_blake3, guess_mime_type, ExportResult,
+    Vault,
 };
 
 use std::net::SocketAddr;

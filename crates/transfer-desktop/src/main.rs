@@ -8,9 +8,11 @@ mod themes;
 use fs_cmds::{DirListing, DriveInfo, QuickPlace, StorageBreakdown};
 use themes::CustomThemeDef;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindowBuilder};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
@@ -270,6 +272,40 @@ struct ToastEvent {
     kind: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ProgressEvent {
+    job_id: String,
+    peer_id: String,
+    direction: String,
+    filename: String,
+    bytes_done: u64,
+    total_bytes: u64,
+    bytes_per_sec: f64,
+    eta_secs: Option<u64>,
+    done: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct PeerPresence {
+    device_id: String,
+    online: bool,
+    latency_ms: Option<u64>,
+    ip: Option<String>,
+    port: Option<u16>,
+}
+
+fn normalize_local_path(raw: &str) -> PathBuf {
+    let mut s = raw.trim().to_owned();
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        s = stripped.to_owned();
+    }
+    #[cfg(windows)]
+    {
+        s = s.replace('/', "\\");
+    }
+    PathBuf::from(s)
+}
+
 fn get_engine(state: &AppState) -> Result<Arc<QuickTransferEngine>, String> {
     state
         .engine
@@ -324,6 +360,7 @@ fn spawn_event_forwarder(
 ) {
     let mut rx = engine.subscribe();
     tauri::async_runtime::spawn(async move {
+        let mut recv_rates: HashMap<String, (Instant, u64)> = HashMap::new();
         loop {
             tokio::select! {
                 () = cancel.cancelled() => break,
@@ -354,7 +391,20 @@ fn spawn_event_forwarder(
                                 kind: Some("chat".into()),
                             });
                         }
-                        Ok(EngineEvent::TransferCompleted { peer_id, rel_path, total_bytes, .. }) => {
+                        Ok(EngineEvent::TransferCompleted { job_id, peer_id, rel_path, total_bytes, .. }) => {
+                            recv_rates.remove(&job_id);
+                            let name = rel_path.rsplit('/').next().unwrap_or(&rel_path).to_owned();
+                            let _ = app.emit("qt-progress", ProgressEvent {
+                                job_id,
+                                peer_id: peer_id.clone(),
+                                direction: "recv".into(),
+                                filename: name,
+                                bytes_done: total_bytes,
+                                total_bytes,
+                                bytes_per_sec: 0.0,
+                                eta_secs: Some(0),
+                                done: true,
+                            });
                             let _ = app.emit("qt-event", ToastEvent {
                                 title: "File received".into(),
                                 description: format!("{rel_path} ({})", format_bytes(total_bytes)),
@@ -370,7 +420,33 @@ fn spawn_event_forwarder(
                                 kind: Some("clipboard".into()),
                             });
                         }
-                        Ok(EngineEvent::TransferProgress { .. }) => {}
+                        Ok(EngineEvent::TransferProgress { job_id, peer_id, rel_path, verified_bytes, total_bytes }) => {
+                            let now = Instant::now();
+                            let entry = recv_rates.entry(job_id.clone()).or_insert((now, verified_bytes));
+                            let elapsed = now.duration_since(entry.0).as_secs_f64();
+                            if elapsed >= 0.12 || verified_bytes >= total_bytes {
+                                let delta_bytes = verified_bytes.saturating_sub(entry.1);
+                                let bps = if elapsed > 0.0 { delta_bytes as f64 / elapsed } else { 0.0 };
+                                let eta = if bps > 1.0 && total_bytes > verified_bytes {
+                                    Some(((total_bytes - verified_bytes) as f64 / bps).ceil() as u64)
+                                } else {
+                                    Some(0)
+                                };
+                                *entry = (now, verified_bytes);
+                                let name = rel_path.rsplit('/').next().unwrap_or(&rel_path).to_owned();
+                                let _ = app.emit("qt-progress", ProgressEvent {
+                                    job_id,
+                                    peer_id,
+                                    direction: "recv".into(),
+                                    filename: name,
+                                    bytes_done: verified_bytes,
+                                    total_bytes,
+                                    bytes_per_sec: bps,
+                                    eta_secs: eta,
+                                    done: verified_bytes >= total_bytes,
+                                });
+                            }
+                        }
                         Err(RecvError::Lagged(_)) => continue,
                         Err(RecvError::Closed) => break,
                     }
@@ -405,6 +481,7 @@ fn parse_socket_addr(input: &str) -> Result<SocketAddr, String> {
 }
 
 async fn send_paths_internal(
+    app: &AppHandle,
     engine: &QuickTransferEngine,
     peer_id: &str,
     paths: Vec<PathBuf>,
@@ -420,8 +497,34 @@ async fn send_paths_internal(
     let mut failed = 0usize;
     let mut last_err: Option<String> = None;
 
+    let emit_progress = |app_h: &AppHandle, pid: &str, p: transfer_core::TransferProgress| {
+        let eta = if p.bytes_per_sec > 1.0 && p.total_bytes > p.bytes_sent {
+            Some(((p.total_bytes - p.bytes_sent) as f64 / p.bytes_per_sec).ceil() as u64)
+        } else {
+            Some(0)
+        };
+        let name = p.rel_path.rsplit('/').next().unwrap_or(&p.rel_path).to_owned();
+        let _ = app_h.emit(
+            "qt-progress",
+            ProgressEvent {
+                job_id: p.job_id,
+                peer_id: pid.to_owned(),
+                direction: "send".into(),
+                filename: name,
+                bytes_done: p.bytes_sent,
+                total_bytes: p.total_bytes,
+                bytes_per_sec: p.bytes_per_sec,
+                eta_secs: eta,
+                done: p.bytes_sent >= p.total_bytes,
+            },
+        );
+    };
+
     for path in paths {
         if path.is_dir() {
+            let app_c = app.clone();
+            let pid_c = peer_id.to_owned();
+            let mut last_emit = Instant::now() - Duration::from_secs(1);
             match send_directory(
                 &engine.identity,
                 &engine.storage,
@@ -430,7 +533,13 @@ async fn send_paths_internal(
                 &path,
                 SendOptions::default(),
                 CancellationToken::new(),
-                |_| {},
+                |p| {
+                    let now = Instant::now();
+                    if now.duration_since(last_emit).as_millis() >= 120 || p.bytes_sent >= p.total_bytes {
+                        last_emit = now;
+                        emit_progress(&app_c, &pid_c, p);
+                    }
+                },
             )
             .await
             {
@@ -446,6 +555,9 @@ async fn send_paths_internal(
                 }
             }
         } else if path.is_file() {
+            let app_c = app.clone();
+            let pid_c = peer_id.to_owned();
+            let mut last_emit = Instant::now() - Duration::from_secs(1);
             match send_file(
                 &engine.identity,
                 &engine.storage,
@@ -455,12 +567,35 @@ async fn send_paths_internal(
                 None,
                 SendOptions::default(),
                 CancellationToken::new(),
-                |_| {},
+                |p| {
+                    let now = Instant::now();
+                    if now.duration_since(last_emit).as_millis() >= 120 || p.bytes_sent >= p.total_bytes {
+                        last_emit = now;
+                        emit_progress(&app_c, &pid_c, p);
+                    }
+                },
             )
             .await
             {
                 Ok(res) if res.skipped_duplicate => skipped += 1,
-                Ok(_) => files_sent += 1,
+                Ok(res) => {
+                    files_sent += 1;
+                    let name = res.rel_path.rsplit('/').next().unwrap_or(&res.rel_path).to_owned();
+                    let _ = app.emit(
+                        "qt-progress",
+                        ProgressEvent {
+                            job_id: res.job_id,
+                            peer_id: peer_id.to_owned(),
+                            direction: "send".into(),
+                            filename: name,
+                            bytes_done: res.total_bytes,
+                            total_bytes: res.total_bytes,
+                            bytes_per_sec: 0.0,
+                            eta_secs: Some(0),
+                            done: true,
+                        },
+                    );
+                }
                 Err(e) => {
                     failed += 1;
                     last_err = Some(e.to_string());
@@ -705,17 +840,19 @@ async fn send_chat(
 
 #[tauri::command]
 async fn send_paths(
+    app: AppHandle,
     state: State<'_, AppState>,
     peer_id: String,
     paths: Vec<String>,
 ) -> Result<String, String> {
     let engine = get_engine(&state)?;
     let path_bufs = paths.into_iter().map(PathBuf::from).collect();
-    send_paths_internal(&engine, &peer_id, path_bufs).await
+    send_paths_internal(&app, &engine, &peer_id, path_bufs).await
 }
 
 #[tauri::command]
 async fn pick_and_send_files(
+    app: AppHandle,
     state: State<'_, AppState>,
     peer_id: String,
 ) -> Result<Option<String>, String> {
@@ -728,11 +865,12 @@ async fn pick_and_send_files(
         return Ok(None);
     };
     let paths = handles.into_iter().map(|h| h.path().to_path_buf()).collect();
-    send_paths_internal(&engine, &peer_id, paths).await.map(Some)
+    send_paths_internal(&app, &engine, &peer_id, paths).await.map(Some)
 }
 
 #[tauri::command]
 async fn pick_and_send_folder(
+    app: AppHandle,
     state: State<'_, AppState>,
     peer_id: String,
 ) -> Result<Option<String>, String> {
@@ -744,7 +882,7 @@ async fn pick_and_send_folder(
     let Some(handle) = picked else {
         return Ok(None);
     };
-    send_paths_internal(&engine, &peer_id, vec![handle.path().to_path_buf()])
+    send_paths_internal(&app, &engine, &peer_id, vec![handle.path().to_path_buf()])
         .await
         .map(Some)
 }
@@ -858,44 +996,34 @@ fn respond_pair(
     }
 }
 
-#[cfg(windows)]
-fn netsh_rule_enabled(name: &str) -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("netsh")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}")])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .is_some_and(|out| {
-            let lower = out.to_ascii_lowercase();
-            let has_enabled = lower.lines().any(|l| {
-                let t = l.trim();
-                t.starts_with("enabled:") && t.contains("yes")
-            });
-            let has_allow = lower.lines().any(|l| {
-                let t = l.trim();
-                t.starts_with("action:") && t.contains("allow")
-            });
-            has_enabled && has_allow
-        })
-}
-
 #[tauri::command]
 fn check_firewall() -> FirewallStatus {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let tcp_rule = format!("QuickTransfer TCP {DEFAULT_PORT}");
-        let rules_ok = netsh_rule_enabled(&tcp_rule) && netsh_rule_enabled("QuickTransfer UDP 53317");
+        let rules_out = std::process::Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "@(Get-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' -and $_.Direction -eq 'Inbound' }).Count",
+            ])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let rules_ok = rules_out >= 2;
 
         let profile = std::process::Command::new("powershell")
             .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
+                "-NonInteractive",
                 "-WindowStyle",
                 "Hidden",
                 "-Command",
@@ -938,18 +1066,33 @@ fn allow_firewall() -> Result<String, String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let cmd_script = format!(
-            "netsh advfirewall firewall delete rule name=\"QuickTransfer TCP {DEFAULT_PORT}\" >nul 2>&1 & \
-             netsh advfirewall firewall delete rule name=\"QuickTransfer UDP 53317\" >nul 2>&1 & \
-             netsh advfirewall firewall delete rule name=\"QuickTransfer mDNS 5353\" >nul 2>&1 & \
-             netsh advfirewall firewall add rule name=\"QuickTransfer TCP {DEFAULT_PORT}\" dir=in action=allow protocol=TCP localport={DEFAULT_PORT} profile=any >nul && \
-             netsh advfirewall firewall add rule name=\"QuickTransfer UDP 53317\" dir=in action=allow protocol=UDP localport=53317 profile=any >nul && \
-             netsh advfirewall firewall add rule name=\"QuickTransfer mDNS 5353\" dir=in action=allow protocol=UDP localport=5353 profile=any >nul"
+        let tmp_dir = std::env::temp_dir();
+        let ps_path = tmp_dir.join("qt_allow_firewall.ps1");
+        let err_path = tmp_dir.join("qt_allow_firewall.err");
+        let _ = std::fs::remove_file(&err_path);
+
+        let err_escaped = err_path.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'\n\
+             try {{\n\
+               Get-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\n\
+               New-NetFirewallRule -DisplayName 'QuickTransfer TCP {DEFAULT_PORT}' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {DEFAULT_PORT} -Profile Any | Out-Null\n\
+               New-NetFirewallRule -DisplayName 'QuickTransfer UDP 53317' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 53317 -Profile Any | Out-Null\n\
+               New-NetFirewallRule -DisplayName 'QuickTransfer mDNS 5353' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Profile Any | Out-Null\n\
+               exit 0\n\
+             }} catch {{\n\
+               $_ | Out-String | Set-Content -Path '{err_escaped}' -Encoding UTF8\n\
+               exit 1\n\
+             }}\n"
         );
-        let ps_launcher = format!(
-            "try {{ $p = Start-Process -FilePath 'cmd.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '/c','{}'; if ($null -eq $p) {{ exit 1 }}; exit $p.ExitCode }} catch {{ exit 1 }}",
-            cmd_script.replace('\'', "''")
+        std::fs::write(&ps_path, script)
+            .map_err(|e| format!("Could not prepare firewall script: {e}"))?;
+
+        let ps_file_escaped = ps_path.to_string_lossy().replace('\'', "''");
+        let launcher = format!(
+            "try {{ $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','{ps_file_escaped}'); if ($null -eq $p) {{ exit 1 }}; exit $p.ExitCode }} catch {{ exit 2 }}"
         );
+
         let status = std::process::Command::new("powershell")
             .creation_flags(CREATE_NO_WINDOW)
             .args([
@@ -958,16 +1101,28 @@ fn allow_firewall() -> Result<String, String> {
                 "-WindowStyle",
                 "Hidden",
                 "-Command",
-                &ps_launcher,
+                &launcher,
             ])
             .status()
             .map_err(|e| format!("Could not launch firewall prompt: {e}"))?;
+
+        let err_detail = std::fs::read_to_string(&err_path)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let _ = std::fs::remove_file(&ps_path);
+        let _ = std::fs::remove_file(&err_path);
+
         if status.success() && check_firewall().allowed {
             Ok(format!("Windows Firewall updated for TCP {DEFAULT_PORT}, UDP 53317, and mDNS 5353."))
+        } else if let Some(msg) = err_detail {
+            Err(format!("Firewall update failed: {msg}"))
+        } else if status.code() == Some(2) {
+            Err("Administrator prompt was cancelled.".to_owned())
         } else if !status.success() {
             Err("Firewall permission was cancelled or failed.".to_owned())
         } else {
-            Err("Firewall rules could not be verified. Please retry in Settings.".to_owned())
+            Err("Firewall rules were applied but could not be verified. Click Check in a moment.".to_owned())
         }
     }
     #[cfg(not(windows))]
@@ -1017,19 +1172,43 @@ fn open_path(path: String) -> Result<(), String> {
     if path.trim().is_empty() {
         return Err("No path provided.".into());
     }
-    open::that_detached(&path).map_err(|e| format!("Could not open '{path}': {e}"))
+    let clean = normalize_local_path(&path);
+    if !clean.exists() {
+        return Err(format!("File not found on disk: {}", clean.display()));
+    }
+    if open::that_detached(&clean).is_ok() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let escaped = clean.to_string_lossy().replace('"', "");
+        std::process::Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
+            .raw_arg(format!("/c start \"\" \"{escaped}\""))
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not open '{}': {e}", clean.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        Err(format!("Could not open '{}'", clean.display()))
+    }
 }
 
 #[tauri::command]
 fn show_in_folder(path: String) -> Result<(), String> {
-    let target = PathBuf::from(&path);
+    let target = normalize_local_path(&path);
     if !target.exists() {
         return Err("File no longer exists on disk.".into());
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        let escaped = target.to_string_lossy().replace('"', "");
         std::process::Command::new("explorer")
-            .arg(format!("/select,{}", target.display()))
+            .raw_arg(format!("/select,\"{escaped}\""))
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -1037,7 +1216,7 @@ fn show_in_folder(path: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .args(["-R", &path])
+            .args(["-R", &target.to_string_lossy()])
             .spawn()
             .map_err(|e| e.to_string())?;
         Ok(())
@@ -1224,6 +1403,82 @@ async fn scan_vault_breakdown(state: State<'_, AppState>) -> Result<StorageBreak
 }
 
 #[tauri::command]
+async fn probe_peers(state: State<'_, AppState>) -> Result<Vec<PeerPresence>, String> {
+    let engine = get_engine(&state)?;
+    let peers = engine.trusted_peers().map_err(|e| e.to_string())?;
+    let discovered = engine.discovered_peers();
+    let mut handles = Vec::new();
+
+    for peer in peers {
+        let storage = Arc::clone(&engine.storage);
+        let candidate = discovered
+            .iter()
+            .find(|d| d.device_id == peer.device_id)
+            .map(|d| SocketAddr::new(d.ip, d.port))
+            .or_else(|| {
+                peer.last_ip.as_deref().and_then(|ip| {
+                    ip.parse().ok().map(|parsed| SocketAddr::new(parsed, peer.last_port.unwrap_or(DEFAULT_PORT)))
+                })
+            });
+        handles.push(tokio::spawn(async move {
+            let Some(addr) = candidate else {
+                return PeerPresence {
+                    device_id: peer.device_id,
+                    online: false,
+                    latency_ms: None,
+                    ip: peer.last_ip,
+                    port: peer.last_port,
+                };
+            };
+            let t0 = Instant::now();
+            match tokio::time::timeout(Duration::from_millis(2200), fetch_peer_info(addr)).await {
+                Ok(Ok((_info, fp))) if fp.eq_ignore_ascii_case(&peer.cert_sha256) => {
+                    let ms = t0.elapsed().as_millis() as u64;
+                    if let Ok(store) = storage.lock() {
+                        let mut updated = peer.clone();
+                        updated.last_ip = Some(addr.ip().to_string());
+                        updated.last_port = Some(addr.port());
+                        let _ = store.upsert_peer(&updated);
+                    }
+                    PeerPresence {
+                        device_id: peer.device_id,
+                        online: true,
+                        latency_ms: Some(ms),
+                        ip: Some(addr.ip().to_string()),
+                        port: Some(addr.port()),
+                    }
+                }
+                _ => PeerPresence {
+                    device_id: peer.device_id,
+                    online: false,
+                    latency_ms: None,
+                    ip: peer.last_ip,
+                    port: peer.last_port,
+                },
+            }
+        }));
+    }
+
+    let mut out = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(p) = h.await {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn forget_peer(state: State<'_, AppState>, peer_id: String) -> Result<bool, String> {
+    let engine = get_engine(&state)?;
+    let store = engine
+        .storage
+        .lock()
+        .map_err(|_| "Storage lock poisoned.".to_owned())?;
+    store.remove_peer(&peer_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn reconnect_peer(state: State<'_, AppState>, peer_id: String) -> Result<String, String> {
     let engine = get_engine(&state)?;
     let peer = find_peer(&engine, &peer_id)?;
@@ -1346,6 +1601,8 @@ fn main() {
             list_directory,
             scan_vault_breakdown,
             reconnect_peer,
+            probe_peers,
+            forget_peer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running QuickTransfer Desktop");

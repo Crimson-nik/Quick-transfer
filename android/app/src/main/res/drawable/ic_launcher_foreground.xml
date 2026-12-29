@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crisp centered geometric white X-chevron matching PC icon.png -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M35,38 L45,38 L54,48 L63,38 L73,38 L60.5,54 L73,70 L63,70 L54,60 L45,70 L35,70 L47.5,54 Z" />
+</vector>

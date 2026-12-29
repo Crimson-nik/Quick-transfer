@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-29 (**Phase 2 Complete** on branch `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
-**Current Phase**: **Phase 2 DONE** — RustyFiles-inspired Theme Engine (`Midnight + Solid` default, `Mica`, `Frosted Glass`, opt-in 30 FPS WebGL2 `Live Rays`, 6 synced palettes on PC & Android, custom `theme.toml` folder support) + silent Windows Firewall (`netsh`, hidden elevated console, verified exit code) + clean Home/Connect screen (no firewall banner!) + automatic Android APK CI on `feat/**` pushes!
+**Last Updated**: 2026-12-29 (**Phase 2 + Real-Device QA Fixes & Phase 3a Complete** on branch `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
+**Current Phase**: **Phase 2 & 3a DONE** — Fixed PowerShell `NetSecurity` firewall elevation/verification, sorted Vault & Android Downloads by format (`Images/`, `Videos/`, `Documents/`, `Audio/`, `Archives/`, `Apps/`, `Other/`), fixed PC `Open`/`Show` (`raw_arg` Explorer quoting & normalized paths), live peer `Online/Offline` + latency probing + DHCP IP auto-refresh, live transfer progress bar with `MB/s` + `ETA` + `Sent`/`Received` badges on **both PC & Android**, Android **All Files Access** live `ON_RESUME` status (`Granted` pill), persistent CI signing keystore + auto-versioned APK (`QuickTransfer-v0.2.<run>-arm64.apk`), matching QT adaptive vector logo on Android, `scripts/trust-local-build.ps1`, master tracker `REQUIREMENTS.md`, and updated `graphify-out/`!
 
 ---
 

@@ -7,21 +7,127 @@ use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
+use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use transfer_core::{
-    flush_queued_messages, pair_with_payload, pair_with_peer, poll_pair_request,
-    request_pair_with_peer, send_file, EngineConfig, QuickTransferEngine, SendOptions,
+    category_folder, fetch_peer_info, flush_queued_messages, pair_with_payload, pair_with_peer,
+    poll_pair_request, request_pair_with_peer, send_file, EngineConfig, EngineEvent,
+    QuickTransferEngine, SendOptions,
 };
 use transfer_discovery::{list_lan_ipv4_strings, parse_manual_addr};
 use transfer_protocol::{ConflictPolicy, QrPairingPayload, DEFAULT_PORT};
 use transfer_storage::{ExportMode, TrustedPeer};
 
+#[derive(Debug, Clone, Serialize)]
+struct TransferProgressItem {
+    job_id: String,
+    peer_id: String,
+    direction: String,
+    filename: String,
+    bytes_done: u64,
+    total_bytes: u64,
+    bytes_per_sec: f64,
+    eta_secs: u64,
+    done: bool,
+    #[serde(skip)]
+    updated_at: Instant,
+}
+
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-static ENGINE: OnceLock<std::sync::Mutex<Option<Arc<QuickTransferEngine>>>> = OnceLock::new();
+static ENGINE: OnceLock<Mutex<Option<Arc<QuickTransferEngine>>>> = OnceLock::new();
+static PROGRESS: OnceLock<Mutex<HashMap<String, TransferProgressItem>>> = OnceLock::new();
+
+fn progress_map() -> &'static Mutex<HashMap<String, TransferProgressItem>> {
+    PROGRESS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn record_progress(item: TransferProgressItem) {
+    if let Ok(mut map) = progress_map().lock() {
+        map.insert(item.job_id.clone(), item);
+    }
+}
+
+fn spawn_ffi_event_listener(engine: Arc<QuickTransferEngine>) {
+    let mut rx = engine.subscribe();
+    rt().spawn(async move {
+        let mut rates: HashMap<String, (Instant, u64)> = HashMap::new();
+        loop {
+            match rx.recv().await {
+                Ok(EngineEvent::TransferProgress {
+                    job_id,
+                    peer_id,
+                    rel_path,
+                    verified_bytes,
+                    total_bytes,
+                }) => {
+                    let now = Instant::now();
+                    let entry = rates.entry(job_id.clone()).or_insert((now, verified_bytes));
+                    let dt = now.duration_since(entry.0).as_secs_f64();
+                    let bps = if dt > 0.05 {
+                        let d = verified_bytes.saturating_sub(entry.1);
+                        *entry = (now, verified_bytes);
+                        d as f64 / dt
+                    } else {
+                        progress_map()
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&job_id).map(|i| i.bytes_per_sec))
+                            .unwrap_or(0.0)
+                    };
+                    let eta = if bps > 1.0 && total_bytes > verified_bytes {
+                        ((total_bytes - verified_bytes) as f64 / bps).ceil() as u64
+                    } else {
+                        0
+                    };
+                    let name = rel_path.rsplit('/').next().unwrap_or(&rel_path).to_owned();
+                    record_progress(TransferProgressItem {
+                        job_id,
+                        peer_id,
+                        direction: "recv".into(),
+                        filename: name,
+                        bytes_done: verified_bytes,
+                        total_bytes,
+                        bytes_per_sec: bps,
+                        eta_secs: eta,
+                        done: verified_bytes >= total_bytes,
+                        updated_at: now,
+                    });
+                }
+                Ok(EngineEvent::TransferCompleted {
+                    job_id,
+                    peer_id,
+                    rel_path,
+                    total_bytes,
+                    ..
+                }) => {
+                    rates.remove(&job_id);
+                    let name = rel_path.rsplit('/').next().unwrap_or(&rel_path).to_owned();
+                    record_progress(TransferProgressItem {
+                        job_id,
+                        peer_id,
+                        direction: "recv".into(),
+                        filename: name,
+                        bytes_done: total_bytes,
+                        total_bytes,
+                        bytes_per_sec: 0.0,
+                        eta_secs: 0,
+                        done: true,
+                        updated_at: Instant::now(),
+                    });
+                }
+                Ok(_) => {}
+                Err(RecvError::Lagged(_)) => continue,
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
 
 fn rt() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
@@ -145,8 +251,10 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeStart(
             "port": engine.bound_addr.port(),
             "vault_root": engine.vault.root().to_string_lossy(),
         });
+        let arc_engine = Arc::new(engine);
+        spawn_ffi_event_listener(Arc::clone(&arc_engine));
         if let Ok(mut slot) = engine_slot().lock() {
-            *slot = Some(Arc::new(engine));
+            *slot = Some(arc_engine);
         }
         Ok(info)
     });
@@ -490,6 +598,7 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendFile
         Ok(engine) => match find_peer(&engine, &pid).and_then(|p| Ok((peer_addr(&p)?, p))) {
             Ok((addr, peer)) => {
                 let p = PathBuf::from(&path_str);
+                let pid_copy = pid.clone();
                 match rt().block_on(send_file(
                     &engine.identity,
                     &engine.storage,
@@ -502,16 +611,50 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendFile
                         ..Default::default()
                     },
                     CancellationToken::new(),
-                    |_| {},
+                    move |prog| {
+                        let eta = if prog.bytes_per_sec > 1.0 && prog.total_bytes > prog.bytes_sent {
+                            ((prog.total_bytes - prog.bytes_sent) as f64 / prog.bytes_per_sec).ceil() as u64
+                        } else {
+                            0
+                        };
+                        let name = prog.rel_path.rsplit('/').next().unwrap_or(&prog.rel_path).to_owned();
+                        record_progress(TransferProgressItem {
+                            job_id: prog.job_id,
+                            peer_id: pid_copy.clone(),
+                            direction: "send".into(),
+                            filename: name,
+                            bytes_done: prog.bytes_sent,
+                            total_bytes: prog.total_bytes,
+                            bytes_per_sec: prog.bytes_per_sec,
+                            eta_secs: eta,
+                            done: prog.bytes_sent >= prog.total_bytes,
+                            updated_at: Instant::now(),
+                        });
+                    },
                 )) {
-                    Ok(res) => json_ok(serde_json::json!({
-                        "job_id": res.job_id,
-                        "msg_id": res.msg_id,
-                        "rel_path": res.rel_path,
-                        "total_bytes": res.total_bytes,
-                        "resumed_bytes": res.resumed_bytes,
-                        "skipped_duplicate": res.skipped_duplicate,
-                    })),
+                    Ok(res) => {
+                        let name = res.rel_path.rsplit('/').next().unwrap_or(&res.rel_path).to_owned();
+                        record_progress(TransferProgressItem {
+                            job_id: res.job_id.clone(),
+                            peer_id: pid.clone(),
+                            direction: "send".into(),
+                            filename: name,
+                            bytes_done: res.total_bytes,
+                            total_bytes: res.total_bytes,
+                            bytes_per_sec: 0.0,
+                            eta_secs: 0,
+                            done: true,
+                            updated_at: Instant::now(),
+                        });
+                        json_ok(serde_json::json!({
+                            "job_id": res.job_id,
+                            "msg_id": res.msg_id,
+                            "rel_path": res.rel_path,
+                            "total_bytes": res.total_bytes,
+                            "resumed_bytes": res.resumed_bytes,
+                            "skipped_duplicate": res.skipped_duplicate,
+                        }))
+                    }
                     Err(e) => json_err(e.to_string()),
                 }
             }
@@ -566,4 +709,105 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeDoctor(
         Err(e) => json_err(e),
     };
     to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativePollTransferProgress(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let now = Instant::now();
+    let items: Vec<TransferProgressItem> = progress_map()
+        .lock()
+        .map(|mut map| {
+            map.retain(|_, v| !v.done || now.duration_since(v.updated_at) < Duration::from_secs(3));
+            map.values().cloned().collect()
+        })
+        .unwrap_or_default();
+    to_jstring(&mut env, &json_ok(items))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeCheckPeerOnline(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id: JString,
+) -> jstring {
+    let pid = match get_str(&mut env, &peer_id) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let out = match get_engine().and_then(|e| Ok((find_peer(&e, &pid)?, e))) {
+        Ok((peer, engine)) => {
+            let discovered = engine.discovered_peers();
+            let candidate = discovered
+                .iter()
+                .find(|d| d.device_id == peer.device_id)
+                .map(|d| SocketAddr::new(d.ip, d.port))
+                .or_else(|| peer_addr(&peer).ok());
+            match candidate {
+                Some(addr) => {
+                    let t0 = Instant::now();
+                    let res = rt().block_on(tokio::time::timeout(
+                        Duration::from_millis(2200),
+                        fetch_peer_info(addr),
+                    ));
+                    match res {
+                        Ok(Ok((_info, fp))) if fp.eq_ignore_ascii_case(&peer.cert_sha256) => {
+                            let ms = t0.elapsed().as_millis() as u64;
+                            if let Ok(store) = engine.storage.lock() {
+                                let mut updated = peer.clone();
+                                updated.last_ip = Some(addr.ip().to_string());
+                                updated.last_port = Some(addr.port());
+                                let _ = store.upsert_peer(&updated);
+                            }
+                            json_ok(serde_json::json!({
+                                "online": true,
+                                "latency_ms": ms,
+                                "ip": addr.ip().to_string(),
+                                "port": addr.port(),
+                            }))
+                        }
+                        _ => json_ok(serde_json::json!({ "online": false })),
+                    }
+                }
+                None => json_ok(serde_json::json!({ "online": false })),
+            }
+        }
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeForgetPeer(
+    mut env: JNIEnv,
+    _class: JClass,
+    peer_id: JString,
+) -> jstring {
+    let pid = match get_str(&mut env, &peer_id) {
+        Ok(s) => s,
+        Err(e) => return to_jstring(&mut env, &json_err(e)),
+    };
+    let out = match get_engine() {
+        Ok(engine) => match engine.storage.lock() {
+            Ok(store) => match store.remove_peer(&pid) {
+                Ok(removed) => json_ok(removed),
+                Err(e) => json_err(e.to_string()),
+            },
+            Err(_) => json_err("Storage busy."),
+        },
+        Err(e) => json_err(e),
+    };
+    to_jstring(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeCategoryFolder(
+    mut env: JNIEnv,
+    _class: JClass,
+    filename: JString,
+) -> jstring {
+    let name = get_str(&mut env, &filename).unwrap_or_default();
+    to_jstring(&mut env, &json_ok(category_folder(&name)))
 }

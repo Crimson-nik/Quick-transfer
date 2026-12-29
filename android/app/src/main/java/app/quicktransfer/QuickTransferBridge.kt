@@ -29,6 +29,10 @@ object QuickTransferBridge {
     external fun nativeSendFile(peerId: String, filePath: String): String
     external fun nativeSaveAs(msgId: String, destPath: String, moveOut: Boolean): String
     external fun nativeDoctor(): String
+    external fun nativePollTransferProgress(): String
+    external fun nativeCheckPeerOnline(peerId: String): String
+    external fun nativeForgetPeer(peerId: String): String
+    external fun nativeCategoryFolder(filename: String): String
 
     suspend fun start(displayName: String, vaultDir: String): String =
         withContext(Dispatchers.IO) { nativeStart(displayName, vaultDir) }
@@ -73,4 +77,16 @@ object QuickTransferBridge {
         withContext(Dispatchers.IO) { nativeSaveAs(msgId, destPath, moveOut) }
 
     suspend fun doctor(): String = withContext(Dispatchers.IO) { nativeDoctor() }
+
+    suspend fun pollTransferProgress(): String =
+        withContext(Dispatchers.IO) { nativePollTransferProgress() }
+
+    suspend fun checkPeerOnline(peerId: String): String =
+        withContext(Dispatchers.IO) { nativeCheckPeerOnline(peerId) }
+
+    suspend fun forgetPeer(peerId: String): String =
+        withContext(Dispatchers.IO) { nativeForgetPeer(peerId) }
+
+    suspend fun categoryFolder(filename: String): String =
+        withContext(Dispatchers.IO) { nativeCategoryFolder(filename) }
 }

@@ -9,18 +9,34 @@ android {
     compileSdk = 35
 
     defaultConfig {
+        val ciRun = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         applicationId = "app.quicktransfer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 100 + ciRun
+        versionName = "0.2.$ciRun"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ksPath = System.getenv("QT_KEYSTORE_PATH")
+            if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("QT_KEYSTORE_PASS") ?: "android"
+                keyAlias = System.getenv("QT_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("QT_KEY_PASS") ?: "android"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

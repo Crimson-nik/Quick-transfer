@@ -61,6 +61,32 @@ const formatBytes = (bytes = 0) => {
 const shortFp = (fp = '') =>
   fp.length <= 14 ? fp : `${fp.slice(0, 6)}…${fp.slice(-6)}`;
 
+const formatTime = (unixSecs = 0) => {
+  if (!unixSecs) return '';
+  try {
+    return new Date(unixSecs * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+};
+
+const formatSpeed = (bps = 0) => {
+  const v = Number(bps) || 0;
+  if (v <= 0) return '';
+  if (v >= 1024 ** 2) return `${(v / 1024 ** 2).toFixed(1)} MB/s`;
+  if (v >= 1024) return `${(v / 1024).toFixed(0)} KB/s`;
+  return `${Math.round(v)} B/s`;
+};
+
+const formatEta = (secs = 0) => {
+  const s = Math.max(0, Math.round(Number(secs) || 0));
+  if (s <= 0) return '';
+  if (s >= 60) return `${Math.floor(s / 60)}m ${s % 60}s left`;
+  return `${s}s left`;
+};
+
+const VAULT_CATEGORIES = ['Images', 'Videos', 'Documents', 'Audio', 'Archives', 'Apps', 'Other'];
+
 export default function App() {
   const [theme, setTheme] = useState('dark');
   const [themeMaterial, setThemeMaterial] = useState('solid');
@@ -70,6 +96,8 @@ export default function App() {
   const [view, setView] = useState('connect'); // 'chat' | 'connect' | 'files' | 'settings'
   const [activePeerId, setActivePeerId] = useState(null);
   const [onlinePeers, setOnlinePeers] = useState({});
+  const [peerLatency, setPeerLatency] = useState({});
+  const [transfers, setTransfers] = useState({});
   const [connectingPeer, setConnectingPeer] = useState(null);
   const [state, setState] = useState({
     ready: false,
@@ -248,6 +276,7 @@ export default function App() {
 
   useEffect(() => {
     let unlistenEngine;
+    let unlistenProgress;
     let unlistenDrag;
     (async () => {
       const snap = await loadSnapshot();
@@ -274,6 +303,22 @@ export default function App() {
               if (curr === payload.peer_id) loadMessages(curr, '', 'all');
               return curr;
             });
+          }
+        });
+      } catch {}
+      try {
+        unlistenProgress = await listen('qt-progress', ev => {
+          const p = ev.payload;
+          if (!p?.job_id) return;
+          setTransfers(prev => ({ ...prev, [p.job_id]: { ...p, _ts: Date.now() } }));
+          if (p.done) {
+            setTimeout(() => {
+              setTransfers(prev => {
+                const next = { ...prev };
+                if (next[p.job_id]?.done) delete next[p.job_id];
+                return next;
+              });
+            }, 3200);
           }
         });
       } catch {}
@@ -309,9 +354,35 @@ export default function App() {
     })();
     return () => {
       unlistenEngine?.();
+      unlistenProgress?.();
       unlistenDrag?.();
     };
   }, [loadSnapshot, loadCustomThemes, loadMessages, refreshQr, refreshNearby, refreshFirewall, refreshFileManager, notify]);
+
+  const probeAllPeers = useCallback(async () => {
+    if (!state.peers?.length) return;
+    try {
+      const results = await invoke('probe_peers');
+      if (Array.isArray(results)) {
+        setOnlinePeers(prev => {
+          const next = { ...prev };
+          for (const r of results) next[r.device_id] = Boolean(r.online);
+          return next;
+        });
+        setPeerLatency(prev => {
+          const next = { ...prev };
+          for (const r of results) next[r.device_id] = r.latency_ms ?? null;
+          return next;
+        });
+      }
+    } catch {}
+  }, [state.peers?.length]);
+
+  useEffect(() => {
+    probeAllPeers();
+    const id = setInterval(probeAllPeers, 5000);
+    return () => clearInterval(id);
+  }, [probeAllPeers]);
 
   useEffect(() => {
     const id = setInterval(refreshNearby, 2200);
@@ -571,6 +642,32 @@ export default function App() {
   const isLight = theme === 'light';
   const activeTokens = resolvePaletteTokens(themePalette, theme, customThemes);
   const activePeer = state.peers.find(p => p.device_id === activePeerId) || null;
+  const activeTransfers = Object.values(transfers).filter(t => !activePeerId || t.peer_id === activePeerId);
+  const handleForgetPeer = async peer => {
+    if (!peer) return;
+    try {
+      await invoke('forget_peer', { peerId: peer.device_id });
+      notify('Device removed', peer.display_name);
+      setActivePeerId(null);
+      setView('connect');
+      await loadSnapshot();
+    } catch (e) {
+      notify('Could not remove device', String(e));
+    }
+  };
+  const openVaultCategory = async cat => {
+    if (!state.vault_root) return;
+    const sep = state.vault_root.includes('\\') ? '\\' : '/';
+    const base = state.vault_root.replace(/[\\/]+$/, '');
+    const target = cat ? `${base}${sep}${cat}` : base;
+    try {
+      await invoke('list_directory', { path: target, showHidden });
+      await openDir(target, showHidden, true);
+    } catch {
+      await openDir(base, showHidden, true);
+      notify(`No ${cat} yet`, 'Send a file in that format and this folder will populate automatically.');
+    }
+  };
   const threadMap = Object.fromEntries((state.threads || []).map(t => [t.peer_id, t]));
   const activeDrive = drives.find(d => currentDir && currentDir.startsWith(d.root)) || drives[0] || null;
   const filteredEntries = (dirListing.entries || []).filter(e =>
@@ -792,9 +889,16 @@ export default function App() {
                   <div className="glass-card chat-header">
                     <div className="chat-header-top">
                       <div>
-                        <div style={{ fontSize: 18, fontWeight: 700 }}>{activePeer.display_name}</div>
-                        <div className="card-desc" style={{ color: onlinePeers[activePeer.device_id] ? 'var(--success)' : undefined }}>
-                          {activePeer.platform} · {onlinePeers[activePeer.device_id] ? 'Online · TLS 1.3' : 'Saved · Click Reconnect'}
+                        <div className="row-wrap" style={{ gap: 8 }}>
+                          <div style={{ fontSize: 18, fontWeight: 700 }}>{activePeer.display_name}</div>
+                          <span className={`pill ${onlinePeers[activePeer.device_id] ? 'pill-pass' : 'pill-warn'}`}>
+                            {onlinePeers[activePeer.device_id]
+                              ? `Online${peerLatency[activePeer.device_id] != null ? ` · ${peerLatency[activePeer.device_id]} ms` : ''}`
+                              : 'Offline'}
+                          </span>
+                        </div>
+                        <div className="card-desc">
+                          {activePeer.platform} · {onlinePeers[activePeer.device_id] ? 'Encrypted TLS 1.3 link active' : 'Messages queue automatically until reachable'}
                         </div>
                       </div>
                       <div className="row-wrap">
@@ -807,6 +911,9 @@ export default function App() {
                             .catch(e => notify('Clipboard error', String(e)))
                         }>
                           <ClipboardPaste size={14} /> Clipboard
+                        </button>
+                        <button className="btn" title="Unpair device" onClick={() => handleForgetPeer(activePeer)}>
+                          <Trash2 size={14} />
                         </button>
                       </div>
                     </div>
@@ -823,6 +930,40 @@ export default function App() {
                         <input className="input" placeholder="Search chat…" value={search} onChange={e => setSearch(e.target.value)} />
                       </div>
                     </div>
+                    <AnimatePresence>
+                      {activeTransfers.length > 0 && (
+                        <motion.div className="transfer-list" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}>
+                          {activeTransfers.map(t => {
+                            const pct = t.total_bytes > 0 ? Math.min(100, Math.round((t.bytes_done / t.total_bytes) * 100)) : 100;
+                            const speed = formatSpeed(t.bytes_per_sec);
+                            const eta = formatEta(t.eta_secs);
+                            return (
+                              <div key={t.job_id} className="transfer-strip">
+                                <div className="transfer-top">
+                                  <span className={`pill ${t.done ? 'pill-pass' : 'pill-accent'}`}>
+                                    {t.done ? (t.direction === 'send' ? 'Sent' : 'Received') : (t.direction === 'send' ? 'Sending' : 'Receiving')}
+                                  </span>
+                                  <span className="transfer-name">{t.filename}</span>
+                                  <span className="bubble-meta tabular">
+                                    {pct}% · {formatBytes(t.bytes_done)} / {formatBytes(t.total_bytes)}
+                                    {speed && !t.done ? ` · ${speed}` : ''}
+                                    {eta && !t.done ? ` · ${eta}` : ''}
+                                  </span>
+                                </div>
+                                <div className="transfer-bar">
+                                  <motion.div
+                                    className="transfer-bar-fill"
+                                    initial={false}
+                                    animate={{ width: `${pct}%` }}
+                                    transition={{ duration: 0.16, ease: 'easeOut' }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
 
                   <div className="chat-messages">
@@ -839,9 +980,17 @@ export default function App() {
                         const m = row.msg;
                         const isSelf = m.direction === 'send';
                         const isAttachment = ['file', 'image', 'video'].includes(m.kind);
+                        const dirLabel = isSelf ? 'Sent' : 'Received';
+                        const ts = formatTime(m.created_at);
                         return (
                           <motion.div key={m.msg_id} className={`bubble-row${isSelf ? ' self' : ''}`} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
                             <div className={`bubble${isSelf ? ' self' : ''}${m.is_pinned ? ' pinned' : ''}`}>
+                              <div className="bubble-status-row">
+                                <span className="bubble-dir">{dirLabel}</span>
+                                <span className="bubble-meta tabular">
+                                  {ts}{ts ? ' · ' : ''}{m.delivery_status}
+                                </span>
+                              </div>
                               {isAttachment ? (
                                 <>
                                   <div className="row-wrap">
@@ -851,7 +1000,7 @@ export default function App() {
                                   </div>
                                   <div className="bubble-file-title">{m.original_filename || m.body}</div>
                                   <div className="bubble-meta">
-                                    {row.has_vault_copy ? 'Saved in Vault' : row.accessible_path ? 'Moved (still linked)' : 'Missing on disk'}
+                                    {row.has_vault_copy ? 'Sorted in Vault' : row.accessible_path ? 'Moved (linked)' : 'Missing on disk'}
                                   </div>
                                   <div className="bubble-actions">
                                     {row.accessible_path && (
@@ -1098,11 +1247,15 @@ export default function App() {
                       </div>
 
                       <div className="fm-vault-strip">
-                        <span className="card-desc tabular" style={{ flex: 1 }}>Vault free: {formatBytes(state.vault_free_bytes)}</span>
-                        <button className="btn-ghost-sm" onClick={handleChangeVault}>Change Vault…</button>
+                        <span className="card-desc tabular" style={{ flex: 1 }}>Vault sorted by format · {formatBytes(state.vault_free_bytes)} free</span>
+                        <button className="btn-ghost-sm" onClick={() => openVaultCategory('')}>All Vault</button>
+                        {VAULT_CATEGORIES.slice(0, 5).map(cat => (
+                          <button key={cat} className="btn-ghost-sm" onClick={() => openVaultCategory(cat)}>{cat}</button>
+                        ))}
+                        <button className="btn-ghost-sm" onClick={handleChangeVault}>Change…</button>
                         <button className="btn-ghost-sm" onClick={() => invoke('reclaim_vault').then(msg => { notify('Space reclaimed', msg); loadSnapshot(); }).catch(e => notify('Error', String(e)))}>Reclaim</button>
                         <button className="btn-ghost-sm" onClick={() => invoke('cleanup_vault').then(msg => notify('Cleaned', msg)).catch(e => notify('Error', String(e)))}><Trash2 size={11} /> Clean</button>
-                        {state.vault_root && <button className="btn-ghost-sm" onClick={() => invoke('open_path', { path: state.vault_root })}><FolderOpen size={11} /> Open Vault</button>}
+                        {state.vault_root && <button className="btn-ghost-sm" onClick={() => invoke('open_path', { path: state.vault_root }).catch(e => notify('Open failed', String(e)))}><FolderOpen size={11} /> Open</button>}
                       </div>
                     </div>
                   </div>

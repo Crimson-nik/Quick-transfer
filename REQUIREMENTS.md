@@ -1,0 +1,49 @@
+# QuickTransfer — Master Requirements Tracker (Every Prompt)
+
+> Created 2026-12-29 per user request so **nothing from earlier prompts is ever lost**.
+> Updated at the end of every phase. Companion roadmap: `ROADMAP.md`. Handoff state: `PROJECT_STATE.md`.
+
+Status legend: **Done** · **In Progress** · **Partial** · **Pending**
+
+---
+
+## Prompt 1 — Core Architecture, RAM/Theme, Transfer Workflow, Rust, All-Drives File Manager, React Bits Kit
+- [x] **Done** — Pure-Rust core engine (`unsafe_code = "forbid"`): TLS 1.3 pinned transport, 256-bit `X-Auth-Token`, `blake3`, adaptive chunked resume, small-file bundle streaming, SQLite WAL (`cache_size = -2000`, `mmap_size = 0`).
+- [x] **Done** — Separate Git branch workflow (`feat/native-rust-ui-phase1`, `main` untouched at `91b1a21`) with manual push commands given after each phase.
+- [x] **Done** — React Bits template kit implemented on PC (`ParticleRays`, `ContextMeter`, `GhostComplete`, `AgentGate`).
+- [x] **Done** — First-run Firewall onboarding (`AgentGate`) asked once at fresh start (`onboarding_done=true`).
+- [x] **Done** — All-Drives File Manager on PC (`C:\`, `D:\`, `E:\`, USB, Linux `/proc/mounts`, Quick Places, `ContextMeter`, multi-select send) — fixes "only E drive".
+- [x] **Done** — Direct 1-tap `Connect` button on saved paired devices.
+- [ ] **Superseded (Prompt 5 → Prompt 6)** — *30–50 MB Windows RAM target*: pure-Rust `iced` prototype reached 11–14 MB PrivateWS, then user prioritized exact WebGL2 / real frosted glass visuals over RAM; Prompt 6 moved live WebGL2 behind an opt-in theme option so default `Solid` mode uses ~0% iGPU.
+- [ ] **Pending (Phase 5)** — Full Android animations: OpenGL ES 3.00 `#version 300 es` `ParticleRays` (16,500 particles), spring-animated `ContextMeter`, `GhostComplete`, `AgentGate`, first-run permissions wizard, and full Android File Manager (Internal + SD, MediaStore tabs, thumbnails, multi-select).
+- [ ] **In Progress (Phase 3)** — Complete transfer workflow: live online/offline presence prober, automatic DHCP IP refresh, transfer speed (`MB/s`), progress bars & ETA, `Sent`/`Received`/`Queued` badges (being shipped now), plus Transfer Queue drawer (Pause/Resume/Cancel/Retry), conflict policy, keep-awake, clipboard image sync, session-scoped trust & revoke, and optional system tray.
+- [ ] **Pending (Phase 4)** — Full PC File Manager CRUD (sortable columns, Grid/List toggle, clickable breadcrumbs, New Folder, Rename, Safe Delete with `AgentGate`, drag onto sidebar peer, deep recursive `ContextMeter`).
+
+## Prompts 2 & 3 — Rendering Glitch & Windows Security Warning
+- [x] **Done** — Black alpha accumulation glitch on `iced_tiny_skia` eliminated (pivoted to Tauri v2 with clean GPU/CSS compositing).
+- [x] **Done (Documented + Script)** — Windows `"Open File - Security Warning (Unknown Publisher)"` helper script `scripts/trust-local-build.ps1` + PowerShell launch option (never silently modifies OS security settings).
+
+## Prompts 4 & 5 — Exact Template Match & True Frosted Glass
+- [x] **Done** — Exact verbatim WebGL2 `ParticleRays` (`#version 300 es`, 16,500 instanced particles, intro reveal, hover sparkle, click refraction waves), exact `ContextMeter`, exact `GhostComplete`, exact `AgentGate`, real GPU `backdrop-filter: blur(...)` frosted glass, rounded floating panels.
+
+## Prompt 6 — Auto APK CI, 85% iGPU Fix, RustyFiles Theme Engine, Silent Firewall, Clean Home
+- [x] **Done** — `.github/workflows/android-apk.yml` triggers automatically on `main`, `master`, and `"feat/**"`.
+- [x] **Done** — RustyFiles-inspired Theme Engine on PC & Android:
+  - Default **`Midnight + Solid`** (~0% iGPU, zero WebGL2 canvas, zero `backdrop-filter` blur).
+  - Materials: `Solid` / `Mica` / `Frosted Glass` / opt-in 30 FPS `Live Rays` (`0` / `2.5k` / `6k` / `16.5k` particles) on PC; `Solid` / `Mica` / `Frosted` on Android.
+  - 6 synced palettes (`Midnight`, `Obsidian`, `Nord`, `Solarized`, `Catppuccin`, `Emerald`) with Dark & Light modes.
+  - Custom `<config>/themes/<Name>/theme.toml` folder support on PC + **Open Themes Folder** + **Refresh**.
+- [x] **Done** — Firewall banner completely removed from Home / `Connect Device` screen; controls live only inside **Settings → Network & Firewall**.
+- [x] **Done** — Silent post-UAC firewall rule creation & reliable verification (switched from broken `netsh advfirewall` to native PowerShell `NetSecurity` `Get-NetFirewallRule` / `New-NetFirewallRule` via hidden `-File` script with real error reporting).
+
+## Prompt 7 (Current) — Real-Device QA Fixes, Sorted Vault, Chat Polish, APK Versioning/Logo, Graphify
+- [x] **Done** — Fixed `"Firewall rules could not be verified. Please retry in Settings."` via native PowerShell `NetSecurity` `.ps1 -File` hidden elevation + error log capture.
+- [x] **Done** — Android **All Files Access** button checks `Environment.isExternalStorageManager()` on start and `ON_RESUME`, showing green **`Granted`** badge instead of `"Allow"`.
+- [x] **Done** — Android & PC Chat upgrade: `Sent` / `Received` / `Queued` / `Delivered` badges + timestamps, live peer **Online / Offline** status via `/v1/health` / `/v1/info` polling + DHCP IP refresh, live **transfer speed (`MB/s`), progress bar & ETA**, smooth animations, and `Forget` / unpair device.
+- [x] **Done** — Fixed PC **`Open`**, **`Show`**, and **`Save Copy`** buttons below received images (Windows `raw_arg` quoting for Explorer `/select,"..."`, normalized `\\?\`-stripped path opening with `cmd /c start` fallback).
+- [x] **Done** — Organized received **Vault** & Android **`Downloads/QuickTransfer/`** cleanly by file format (`Images/`, `Videos/`, `Documents/`, `Audio/`, `Archives/`, `Apps/`, `Other/`) without ugly UUID/year-month nested folders; added category quick-jump chips in PC File Manager.
+- [x] **Done** — Android **in-place APK updates** (cached persistent debug signing keystore + `QT_KEYSTORE_B64` secret priority, auto-incrementing `versionCode`/`versionName` from `GITHUB_RUN_NUMBER`, versioned filename `QuickTransfer-v0.2.<run>-arm64.apk`).
+- [x] **Done** — **Same logo on Android** matching the PC rounded cobalt chevron-cross icon (`ic_launcher` + `ic_launcher_round` adaptive vector XML + `AndroidManifest.xml`).
+- [x] **Done** — Self-signed local trust helper script (`scripts/trust-local-build.ps1`) + short clean steps for `"Unknown Publisher"` warning.
+- [x] **Done** — Updated **`graphify`** knowledge graph (`1161 nodes, 2739 edges, 54 communities`).
+- [ ] **Pending (Phase 3b / 4 / 5 / 6)** — Transfer Queue drawer (Pause/Resume/Cancel/Retry), conflict policy UI, keep-awake, clipboard images, system tray, full PC File Manager CRUD, Android GLES 3.00 `ParticleRays` + full File Manager, Windows/Linux installers & final QA matrix.

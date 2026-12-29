@@ -64,12 +64,47 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Restore persistent debug signing keystore (enables in-place APK updates)
+        id: keystore-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: qt-android-debug-keystore-v1
+
+      - name: Configure signing keystore (QT_KEYSTORE_B64 secret takes priority)
+        shell: bash
+        env:
+          QT_KEYSTORE_B64: ${{ secrets.QT_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$QT_KEYSTORE_B64" ]; then
+            echo "$QT_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/qt-signing.keystore"
+            echo "QT_KEYSTORE_PATH=$RUNNER_TEMP/qt-signing.keystore" >> "$GITHUB_ENV"
+            echo "Using persistent QT_KEYSTORE_B64 secret."
+          else
+            mkdir -p "$HOME/.android"
+            if [ ! -f "$HOME/.android/debug.keystore" ]; then
+              keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=QuickTransfer Debug,O=QuickTransfer,C=US"
+            fi
+            echo "QT_KEYSTORE_PATH=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+            echo "Using cached persistent debug.keystore."
+          fi
+
       - name: Build APK
         working-directory: android
         run: gradle assembleDebug --no-daemon
 
+      - name: Rename APK with version number
+        shell: bash
+        run: |
+          APK_NAME="QuickTransfer-v0.2.${GITHUB_RUN_NUMBER}-arm64.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "android/app/build/outputs/apk/debug/$APK_NAME"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+
       - name: Upload QuickTransfer APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QuickTransfer-arm64-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: QuickTransfer-v0.2.${{ github.run_number }}-arm64-apk
+          path: android/app/build/outputs/apk/debug/${{ env.APK_NAME }}

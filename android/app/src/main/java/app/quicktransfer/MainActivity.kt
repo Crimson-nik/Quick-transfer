@@ -12,6 +12,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.delay
@@ -45,6 +53,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 // RustyFiles-inspired theme tokens live in ThemeSystem.kt
@@ -92,6 +102,20 @@ data class ChatItem(
     val filename: String?,
     val totalBytes: Long?,
     val accessiblePath: String?,
+    val deliveryStatus: String = "delivered",
+    val createdAt: Long = 0L,
+)
+
+data class TransferProgressState(
+    val jobId: String,
+    val peerId: String,
+    val direction: String,
+    val filename: String,
+    val bytesDone: Long,
+    val totalBytes: Long,
+    val bytesPerSec: Double,
+    val etaSecs: Long,
+    val done: Boolean,
 )
 
 class MainActivity : ComponentActivity() {
@@ -231,7 +255,25 @@ fun QuickTransferScreen(
     var pendingPairs by remember { mutableStateOf<List<PendingPairItem>>(emptyList()) }
     var outgoingPair by remember { mutableStateOf<OutgoingPairItem?>(null) }
     var messages by remember { mutableStateOf<List<ChatItem>>(emptyList()) }
+    var peerOnlineMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var peerLatencyMap by remember { mutableStateOf<Map<String, Long?>>(emptyMap()) }
+    var activeTransfers by remember { mutableStateOf<List<TransferProgressState>>(emptyList()) }
+    var hasAllFilesAccess by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true,
+        )
+    }
     var localIps by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                hasAllFilesAccess = Environment.isExternalStorageManager()
+            }
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
     var listenPort by remember { mutableIntStateOf(53318) }
     var statusText by remember { mutableStateOf("Starting engine…") }
     var isErrorBanner by remember { mutableStateOf(false) }
@@ -369,6 +411,8 @@ fun QuickTransferScreen(
                                     filename = if (m.isNull("original_filename")) null else m.optString("original_filename"),
                                     totalBytes = if (m.isNull("total_bytes")) null else m.optLong("total_bytes"),
                                     accessiblePath = if (row.isNull("accessible_path")) null else row.optString("accessible_path"),
+                                    deliveryStatus = m.optString("delivery_status", "delivered"),
+                                    createdAt = m.optLong("created_at", 0L),
                                 ),
                             )
                         }
@@ -511,6 +555,65 @@ fun QuickTransferScreen(
             refreshDiscovered()
             refreshPendingPairs()
             delay(2000)
+        }
+    }
+
+    // Live peer Online / Offline & latency prober (auto-refreshes DHCP IP in Rust SQLite)
+    LaunchedEffect(engineReady, peers) {
+        while (engineReady && peers.isNotEmpty()) {
+            val onlineNext = peerOnlineMap.toMutableMap()
+            val latencyNext = peerLatencyMap.toMutableMap()
+            for (p in peers) {
+                val res = QuickTransferBridge.checkPeerOnline(p.deviceId)
+                runCatching {
+                    val obj = JSONObject(res)
+                    if (obj.optBoolean("ok")) {
+                        val d = obj.getJSONObject("data")
+                        val isOn = d.optBoolean("online", false)
+                        onlineNext[p.deviceId] = isOn
+                        latencyNext[p.deviceId] = if (isOn && d.has("latency_ms")) d.optLong("latency_ms") else null
+                    }
+                }
+            }
+            peerOnlineMap = onlineNext
+            peerLatencyMap = latencyNext
+            delay(5000)
+        }
+    }
+
+    // Live transfer progress + speed (MB/s) + ETA poller
+    LaunchedEffect(engineReady, selectedPeer) {
+        while (engineReady) {
+            val raw = QuickTransferBridge.pollTransferProgress()
+            runCatching {
+                val obj = JSONObject(raw)
+                if (obj.optBoolean("ok")) {
+                    val arr = obj.optJSONArray("data") ?: JSONArray()
+                    val parsed = buildList {
+                        for (i in 0 until arr.length()) {
+                            val it = arr.getJSONObject(i)
+                            add(
+                                TransferProgressState(
+                                    jobId = it.optString("job_id"),
+                                    peerId = it.optString("peer_id"),
+                                    direction = it.optString("direction", "send"),
+                                    filename = it.optString("filename", "file"),
+                                    bytesDone = it.optLong("bytes_done", 0L),
+                                    totalBytes = it.optLong("total_bytes", 0L),
+                                    bytesPerSec = it.optDouble("bytes_per_sec", 0.0),
+                                    etaSecs = it.optLong("eta_secs", 0L),
+                                    done = it.optBoolean("done", false),
+                                ),
+                            )
+                        }
+                    }
+                    activeTransfers = parsed
+                    if (parsed.any { it.done } && selectedPeer != null) {
+                        refreshMessages(selectedPeer!!.deviceId)
+                    }
+                }
+            }
+            delay(if (activeTransfers.isNotEmpty()) 250 else 900)
         }
     }
 
@@ -666,20 +769,120 @@ fun QuickTransferScreen(
         ) {
             val peer = selectedPeer
             if (peer != null) {
+                val isOnline = peerOnlineMap[peer.deviceId] == true
+                val latencyMs = peerLatencyMap[peer.deviceId]
+                val peerTransfers = activeTransfers.filter { it.peerId == peer.deviceId }
+
                 // Active Chat Thread
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                 ) {
                     IconButton(onClick = { selectedPeer = null; refreshPeers() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(peer.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text("${peer.platform} · ${peer.lastIp.ifBlank { "Wi-Fi" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Text(peer.displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isOnline) Color(0xFF14B87A) else Color(0xFFF59E0B)),
+                            )
+                        }
+                        Text(
+                            if (isOnline) {
+                                "${peer.platform} · Online${if (latencyMs != null) " · ${latencyMs} ms" else ""} · TLS 1.3"
+                            } else {
+                                "${peer.platform} · Offline · Messages queue automatically"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isOnline) Color(0xFF14B87A) else tokens.muted,
+                        )
                     }
                     IconButton(onClick = { refreshMessages(peer.deviceId) }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    }
+                    IconButton(onClick = {
+                        scope.launch {
+                            QuickTransferBridge.forgetPeer(peer.deviceId)
+                            selectedPeer = null
+                            setStatus("Removed ${peer.displayName}")
+                            refreshPeers()
+                        }
+                    }) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = "Unpair")
+                    }
+                }
+
+                // Live animated transfer speed / progress strip
+                AnimatedVisibility(
+                    visible = peerTransfers.isNotEmpty(),
+                    enter = fadeIn(tween(180)) + slideInVertically { -it / 2 },
+                    exit = fadeOut(tween(180)),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    ) {
+                        peerTransfers.forEach { t ->
+                            val rawFrac = if (t.totalBytes > 0L) (t.bytesDone.toFloat() / t.totalBytes.toFloat()).coerceIn(0f, 1f) else 1f
+                            val animFrac by animateFloatAsState(
+                                targetValue = rawFrac,
+                                animationSpec = tween(durationMillis = 180),
+                                label = "txProgress",
+                            )
+                            val pct = (rawFrac * 100f).toInt()
+                            val speedTxt = if (!t.done && t.bytesPerSec > 0) " · ${formatSpeed(t.bytesPerSec)}" else ""
+                            val etaTxt = if (!t.done && t.etaSecs > 0) " · ${t.etaSecs}s left" else ""
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = (if (t.done) Color(0xFF14B87A) else tokens.accent).copy(alpha = 0.2f),
+                                        ) {
+                                            Text(
+                                                if (t.done) (if (t.direction == "send") "SENT" else "RECEIVED")
+                                                else (if (t.direction == "send") "SENDING" else "RECEIVING"),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (t.done) Color(0xFF14B87A) else tokens.accent,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                        Text(t.filename, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                                        Text("$pct%", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = tokens.accent)
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { animFrac },
+                                        color = if (t.done) Color(0xFF14B87A) else tokens.accent,
+                                        trackColor = cardBorderColor,
+                                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                                    )
+                                    Text(
+                                        "${formatBytes(t.bytesDone)} / ${formatBytes(t.totalBytes)}$speedTxt$etaTxt",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.muted,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -689,36 +892,61 @@ fun QuickTransferScreen(
                 ) {
                     items(messages, key = { it.msgId }) { m ->
                         val isSelf = m.direction == "send"
+                        val dirLabel = if (isSelf) "Sent" else "Received"
+                        val timeText = formatClock(m.createdAt)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = if (isSelf) Arrangement.End else Arrangement.Start,
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = if (isSelf) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
                                 contentColor = if (isSelf) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                 border = if (isSelf) null else glassBorder,
-                                modifier = Modifier.widthIn(max = 300.dp),
+                                modifier = Modifier.widthIn(max = 310.dp),
                             ) {
-                                Column(Modifier.padding(12.dp)) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            dirLabel.uppercase(Locale.US),
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.6.sp,
+                                            color = (if (isSelf) MaterialTheme.colorScheme.onPrimary else tokens.accent).copy(alpha = 0.85f),
+                                        )
+                                        Text(
+                                            "$timeText${if (timeText.isNotEmpty()) " · " else ""}${m.deliveryStatus}",
+                                            fontSize = 10.sp,
+                                            color = (if (isSelf) MaterialTheme.colorScheme.onPrimary else tokens.muted).copy(alpha = 0.78f),
+                                        )
+                                    }
                                     Text(m.filename ?: m.body, fontWeight = if (m.filename != null) FontWeight.SemiBold else FontWeight.Normal)
                                     if (m.totalBytes != null) {
                                         Text(
                                             formatBytes(m.totalBytes),
                                             style = MaterialTheme.typography.labelSmall,
+                                            color = (if (isSelf) MaterialTheme.colorScheme.onPrimary else tokens.muted).copy(alpha = 0.8f),
                                         )
                                     }
                                     if (!isSelf && m.filename != null && m.accessiblePath != null) {
-                                        Spacer(Modifier.height(6.dp))
                                         TextButton(
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                                             onClick = {
                                                 scope.launch {
+                                                    val catRaw = QuickTransferBridge.categoryFolder(m.filename)
+                                                    val category = runCatching {
+                                                        JSONObject(catRaw).optString("data", "Other").ifBlank { "Other" }
+                                                    }.getOrDefault("Other")
                                                     val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                                                    val dest = File(File(dl, "QuickTransfer").apply { mkdirs() }, m.filename)
+                                                    val dest = File(File(File(dl, "QuickTransfer"), category).apply { mkdirs() }, m.filename)
                                                     val res = QuickTransferBridge.saveAs(m.msgId, dest.absolutePath, false)
                                                     setStatus(
                                                         if (JSONObject(res).optBoolean("ok")) {
-                                                            "Saved copy to Downloads/QuickTransfer/${m.filename}"
+                                                            "Saved to Downloads/QuickTransfer/$category/${m.filename}"
                                                         } else {
                                                             "Could not save copy"
                                                         },
@@ -808,6 +1036,8 @@ fun QuickTransferScreen(
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(peers, key = { it.deviceId }) { p ->
+                                    val isOn = peerOnlineMap[p.deviceId] == true
+                                    val lat = peerLatencyMap[p.deviceId]
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
                                         color = MaterialTheme.colorScheme.surface,
@@ -818,9 +1048,20 @@ fun QuickTransferScreen(
                                         },
                                     ) {
                                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(10.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isOn) Color(0xFF14B87A) else tokens.muted.copy(alpha = 0.45f)),
+                                            )
+                                            Spacer(Modifier.width(12.dp))
                                             Column(Modifier.weight(1f)) {
                                                 Text(p.displayName, fontWeight = FontWeight.SemiBold)
-                                                Text("${p.platform} · ${p.lastIp.ifBlank { "Wi-Fi" }}:${p.lastPort}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                                                Text(
+                                                    "${p.platform} · ${if (isOn) "Online${if (lat != null) " (${lat} ms)" else ""}" else "Offline"} · ${p.lastIp.ifBlank { "Wi-Fi" }}:${p.lastPort}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (isOn) Color(0xFF14B87A) else tokens.muted,
+                                                )
                                             }
                                             Icon(Icons.Default.ChevronRight, contentDescription = null)
                                         }
@@ -1116,15 +1357,43 @@ fun QuickTransferScreen(
                                 Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
-                                            Text("All Files Access", fontWeight = FontWeight.SemiBold)
-                                            Text("Recommended for fast browsing & saving anywhere.", style = MaterialTheme.typography.bodySmall, color = tokens.muted)
-                                        }
-                                        OutlinedButton(onClick = {
-                                            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                                data = Uri.parse("package:${activity.packageName}")
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text("All Files Access", fontWeight = FontWeight.SemiBold)
+                                                if (hasAllFilesAccess) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = Color(0xFF14B87A).copy(alpha = 0.2f),
+                                                    ) {
+                                                        Text(
+                                                            "Granted",
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0xFF14B87A),
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
                                             }
-                                            activity.startActivity(intent)
-                                        }) { Text("Allow") }
+                                            Text(
+                                                if (hasAllFilesAccess) "Enabled — saving sorted into Downloads/QuickTransfer/<Format>."
+                                                else "Recommended for fast browsing & saving anywhere.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.muted,
+                                            )
+                                        }
+                                        if (!hasAllFilesAccess) {
+                                            OutlinedButton(onClick = {
+                                                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                                                    data = Uri.parse("package:${activity.packageName}")
+                                                }
+                                                activity.startActivity(intent)
+                                            }) { Text("Allow") }
+                                        } else {
+                                            Icon(Icons.Default.CheckCircle, contentDescription = "Granted", tint = Color(0xFF14B87A))
+                                        }
                                     }
                                 }
                             }
@@ -1165,4 +1434,21 @@ private fun formatBytes(bytes: Long): String {
         kb >= 1 -> String.format(Locale.US, "%.0f KiB", kb)
         else -> "$bytes B"
     }
+}
+
+private fun formatSpeed(bps: Double): String {
+    val kb = bps / 1024.0
+    val mb = kb / 1024.0
+    return when {
+        mb >= 1.0 -> String.format(Locale.US, "%.1f MB/s", mb)
+        kb >= 1.0 -> String.format(Locale.US, "%.0f KB/s", kb)
+        else -> String.format(Locale.US, "%.0f B/s", bps.coerceAtLeast(0.0))
+    }
+}
+
+private fun formatClock(unixSecs: Long): String {
+    if (unixSecs <= 0L) return ""
+    return runCatching {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(unixSecs * 1000L))
+    }.getOrDefault("")
 }

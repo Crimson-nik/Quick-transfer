@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 use transfer_protocol::constants::{DISK_SPACE_SAFETY_MARGIN_BYTES, STALE_PART_MAX_AGE_SECS};
 use transfer_protocol::{
     resolve_conflict_path, sanitize_filename, sanitize_relative_path, HEADER_SAMPLE_BYTES,
@@ -109,26 +109,22 @@ impl Vault {
         self.staging_dir().join(format!("{safe_id}.part"))
     }
 
-    /// Allocates an immutable destination path inside `<vault>/media/<peer_id>/<YYYY-MM>/<msg_id>__<name>`.
+    /// Allocates a clean, human-friendly destination path sorted by file format:
+    /// `<vault>/<Category>/<filename>` (`Images/`, `Videos/`, `Documents/`, `Audio/`,
+    /// `Archives/`, `Apps/`, `Other/`), auto-renaming on collision.
     pub fn allocate_media_path(
         &self,
-        peer_id: &str,
-        msg_id: &str,
+        _peer_id: &str,
+        _msg_id: &str,
         rel_path: &str,
     ) -> Result<PathBuf, EngineError> {
-        let safe_peer = sanitize_filename(peer_id);
         let safe_rel = sanitize_relative_path(rel_path)?;
-        let base_name = safe_rel
-            .rsplit('/')
-            .next()
-            .unwrap_or("file");
-        let safe_msg = sanitize_filename(msg_id);
-        let short_msg = &safe_msg[..safe_msg.len().min(8)];
-        let bucket = current_year_month();
-        let dir = self.media_dir().join(safe_peer).join(bucket);
+        let base_name = safe_rel.rsplit('/').next().unwrap_or("file");
+        let category = category_folder(base_name);
+        let dir = self.root.join(category);
         fs::create_dir_all(&dir)?;
 
-        let candidate = dir.join(format!("{short_msg}__{base_name}"));
+        let candidate = dir.join(base_name);
         if !candidate.exists() {
             return Ok(candidate);
         }
@@ -446,26 +442,6 @@ fn move_file_cross_device(src: &Path, dst: &Path) -> Result<(), EngineError> {
     }
 }
 
-/// Formats current UTC date as `YYYY-MM` without external date crate dependencies.
-fn current_year_month() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let days = secs / 86_400;
-    // Howard Hinnant's civil_from_days algorithm
-    let z = days as i64 + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}")
-}
-
 /// Writes a byte slice at an exact `u64` offset inside a pre-allocated staging file.
 pub fn write_chunk_at_offset(path: &Path, offset: u64, data: &[u8]) -> Result<(), EngineError> {
     let mut file = fs::OpenOptions::new().write(true).open(path)?;
@@ -473,6 +449,25 @@ pub fn write_chunk_at_offset(path: &Path, offset: u64, data: &[u8]) -> Result<()
     file.write_all(data)?;
     file.flush()?;
     Ok(())
+}
+
+/// Maps a filename to a human-friendly Vault / Downloads subfolder by format.
+pub fn category_folder(filename: &str) -> &'static str {
+    let ext = filename
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "svg" | "raw"
+        | "dng" | "avif" | "ico" => "Images",
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "m4v" | "flv" => "Videos",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md" | "csv"
+        | "json" | "xml" | "rtf" | "odt" | "ods" | "odp" | "epub" => "Documents",
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "opus" | "wma" => "Audio",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" => "Archives",
+        "apk" | "exe" | "msi" | "dmg" | "deb" | "rpm" | "appimage" => "Apps",
+        _ => "Other",
+    }
 }
 
 /// Simple extension-based MIME guesser for chat attachment metadata.
