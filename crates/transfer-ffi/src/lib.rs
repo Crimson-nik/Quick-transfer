@@ -3,6 +3,8 @@
 //! All methods return JSON envelopes (`{"ok": true, "data": ...}` or `{"ok": false, "error": "..."}`)
 //! so Kotlin/Jetpack Compose can interact cleanly without fragile generated binding skew.
 
+mod fs_search;
+
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
@@ -981,6 +983,32 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSendClip
             },
             Err(e) => json_err(e),
         }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSearchFiles(
+    mut env: JNIEnv,
+    _class: JClass,
+    root_dir: JString,
+    query: JString,
+    max_results: jni::sys::jint,
+    category: JString,
+) -> jstring {
+    jni_guard(&mut env, |env| {
+        let root_str = match get_str(env, &root_dir) {
+            Ok(s) => s,
+            Err(e) => return json_err(e),
+        };
+        let q = get_str(env, &query).unwrap_or_default();
+        let cat = get_str(env, &category).unwrap_or_default();
+        let root = PathBuf::from(root_str.trim());
+        if !root.exists() || !root.is_dir() {
+            return json_err("Folder not found or inaccessible.");
+        }
+        let limit = (max_results.max(1) as usize).min(300);
+        let resp = fs_search::search_files(&root, &q, limit, &cat);
+        json_ok(resp)
     })
 }
 

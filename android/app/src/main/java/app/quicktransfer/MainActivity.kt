@@ -14,6 +14,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,6 +56,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.quicktransfer.data.*
+import app.quicktransfer.ui.FilesTab
+import app.quicktransfer.ui.FloatingPillNavBar
 import app.quicktransfer.ui.TransfersDialog
 import app.quicktransfer.util.FileActions
 import com.journeyapps.barcodescanner.ScanContract
@@ -208,17 +211,7 @@ fun QuickTransferScreen(
     var engineReady by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) } // 0=Devices, 1=Files, 2=Connect, 3=Settings
     var selectedPeer by remember { mutableStateOf<PeerItem?>(null) }
-    val internalRoot = remember { Environment.getExternalStorageDirectory() }
-    var currentFolder by remember { mutableStateOf(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)) }
-    var folderEntries by remember { mutableStateOf<List<File>>(emptyList()) }
-    var selectedLocalPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var folderRefreshTick by remember { mutableIntStateOf(0) }
-    var fileSearch by remember { mutableStateOf("") }
-    var fileSort by remember { mutableStateOf("name") } // name, size, newest
-    var showNewFolderDialog by remember { mutableStateOf(false) }
-    var newFolderName by remember { mutableStateOf("") }
-    var confirmDeleteFile by remember { mutableStateOf<File?>(null) }
-    var showPeerPickerForSend by remember { mutableStateOf(false) }
+    var pendingSendPaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var confirmUnpairPeer by remember { mutableStateOf<PeerItem?>(null) }
     var showTransfers by remember { mutableStateOf(false) }
     var transferJobs by remember { mutableStateOf<List<TransferJobItem>>(emptyList()) }
@@ -494,16 +487,6 @@ fun QuickTransferScreen(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         hasNotifPerm = granted
-    }
-
-    LaunchedEffect(tab, currentFolder, folderRefreshTick) {
-        if (tab == 1) {
-            folderEntries = runCatching {
-                val list = currentFolder.listFiles()?.toList() ?: emptyList()
-                list.filter { !it.name.startsWith(".") }
-                    .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
-            }.getOrDefault(emptyList())
-        }
     }
 
     fun startQrScan() {
@@ -891,120 +874,52 @@ fun QuickTransferScreen(
         )
     }
 
-    // New Folder Dialog (Files Tab)
-    if (showNewFolderDialog) {
-        AlertDialog(
-            onDismissRequest = { showNewFolderDialog = false },
-            title = { Text("New Folder") },
-            text = {
-                OutlinedTextField(
-                    value = newFolderName,
-                    onValueChange = { newFolderName = it },
-                    label = { Text("Folder name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val name = newFolderName.trim()
-                    if (name.isEmpty() || name.contains('/') || name.contains('\\') || name == "." || name == "..") {
-                        Toast.makeText(activity, "Enter a valid folder name.", Toast.LENGTH_SHORT).show()
-                    } else {
-                        val target = File(currentFolder, name)
-                        if (target.mkdir()) {
-                            Toast.makeText(activity, "Created '$name'", Toast.LENGTH_SHORT).show()
-                            showNewFolderDialog = false
-                            newFolderName = ""
-                            folderRefreshTick++
-                        } else {
-                            Toast.makeText(activity, "Could not create folder (check permissions or name).", Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }) { Text("Create") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewFolderDialog = false }) { Text("Cancel") }
-            },
-        )
-    }
-
-    // Delete Confirmation Dialog (Files Tab)
-    val deleteTarget = confirmDeleteFile
-    if (deleteTarget != null) {
-        AlertDialog(
-            onDismissRequest = { confirmDeleteFile = null },
-            title = { Text("Delete '${deleteTarget.name}'?") },
-            text = {
-                Text(
-                    if (deleteTarget.isDirectory) "This permanently deletes the folder and everything inside it."
-                    else "This permanently deletes the file from storage.",
-                )
-            },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
-                    onClick = {
-                        confirmDeleteFile = null
-                        val ok = runCatching { deleteTarget.deleteRecursively() }.getOrDefault(false)
-                        if (ok) {
-                            selectedLocalPaths = selectedLocalPaths - deleteTarget.absolutePath
-                            Toast.makeText(activity, "Deleted '${deleteTarget.name}'", Toast.LENGTH_SHORT).show()
-                            folderRefreshTick++
-                        } else {
-                            Toast.makeText(activity, "Could not delete '${deleteTarget.name}'.", Toast.LENGTH_LONG).show()
-                        }
-                    },
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDeleteFile = null }) { Text("Cancel") }
-            },
-        )
-    }
-
     // Target Peer Picker for Files Tab Send (when > 1 paired device)
-    if (showPeerPickerForSend) {
+    if (pendingSendPaths.isNotEmpty()) {
         AlertDialog(
-            onDismissRequest = { showPeerPickerForSend = false },
-            title = { Text("Send ${selectedLocalPaths.size} item(s) to…") },
+            onDismissRequest = { pendingSendPaths = emptyList() },
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Send ${pendingSendPaths.size} item(s) to…", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     peers.forEach { p ->
                         val isOn = peerOnlineMap[p.deviceId] == true
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = tokens.windowBg.copy(alpha = 0.55f),
                             border = BorderStroke(1.dp, cardBorderColor),
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                val paths = selectedLocalPaths.toList()
-                                selectedLocalPaths = emptySet()
-                                showPeerPickerForSend = false
-                                sendPathsToPeer(p, paths)
-                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    val paths = pendingSendPaths
+                                    pendingSendPaths = emptyList()
+                                    sendPathsToPeer(p, paths)
+                                },
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(9.dp)
                                         .clip(CircleShape)
                                         .background(if (isOn) Color(0xFF14B87A) else tokens.muted.copy(alpha = 0.5f)),
                                 )
                                 Column(Modifier.weight(1f)) {
-                                    Text(p.displayName, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Text(p.displayName, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
                                     Text("${p.platform} · ${if (isOn) "Online" else "Offline"}", fontSize = 11.sp, color = tokens.muted)
                                 }
+                                Icon(Icons.Default.Send, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showPeerPickerForSend = false }) { Text("Cancel") }
+                TextButton(onClick = { pendingSendPaths = emptyList() }) { Text("Cancel") }
             },
         )
     }
@@ -1026,45 +941,29 @@ fun QuickTransferScreen(
         )
     }
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        modifier = Modifier.fillMaxSize().background(bgBrush),
-        bottomBar = {
-            if (selectedPeer == null) {
-                NavigationBar(containerColor = navBgColor) {
-                    NavigationBarItem(
-                        selected = tab == 0,
-                        onClick = { tab = 0; refreshPeers() },
-                        icon = { Icon(Icons.Default.Chat, contentDescription = null) },
-                        label = { Text("Devices") },
-                    )
-                    NavigationBarItem(
-                        selected = tab == 1,
-                        onClick = { tab = 1; folderRefreshTick++ },
-                        icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                        label = { Text("Files") },
-                    )
-                    NavigationBarItem(
-                        selected = tab == 2,
-                        onClick = { tab = 2; refreshQr(); refreshDiscovered(); refreshLocalIps() },
-                        icon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
-                        label = { Text("Connect") },
-                    )
-                    NavigationBarItem(
-                        selected = tab == 3,
-                        onClick = { tab = 3 },
-                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                        label = { Text("Settings") },
-                    )
-                }
-            }
-        },
-    ) { padding ->
+    // Hardware / gesture Back support for Chat and secondary tabs (FilesTab owns its own BackHandler)
+    BackHandler(enabled = selectedPeer != null || tab == 2 || tab == 3) {
+        if (selectedPeer != null) {
+            selectedPeer = null
+            refreshPeers()
+        } else {
+            tab = 0
+            refreshPeers()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgBrush)
+            .statusBarsPadding()
+            .imePadding(),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .then(if (selectedPeer != null) Modifier.navigationBarsPadding() else Modifier),
         ) {
             val peer = selectedPeer
             if (peer != null) {
@@ -1132,7 +1031,7 @@ fun QuickTransferScreen(
                             val speedTxt = if (!t.done && t.bytesPerSec > 0) " · ${FileActions.formatSpeed(t.bytesPerSec)}" else ""
                             val etaTxt = if (!t.done && t.etaSecs > 0) " · ${t.etaSecs}s left" else ""
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
                                 modifier = Modifier.fillMaxWidth(),
@@ -1329,9 +1228,11 @@ fun QuickTransferScreen(
                         onValueChange = { msgInput = it },
                         placeholder = { Text("Message…") },
                         singleLine = true,
+                        shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.weight(1f),
                     )
                     Button(
+                        shape = RoundedCornerShape(999.dp),
                         onClick = {
                             val text = msgInput.trim()
                             if (text.isNotEmpty()) {
@@ -1349,7 +1250,7 @@ fun QuickTransferScreen(
                 val updBanner = availableUpdate
                 if (updBanner != null && tab != 3) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(22.dp),
                         color = tokens.accent.copy(alpha = 0.16f),
                         border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
@@ -1385,9 +1286,9 @@ fun QuickTransferScreen(
                     }
                 }
 
-                if (statusText.isNotBlank()) {
+                if (statusText.isNotBlank() && tab != 1) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(999.dp),
                         color = if (isErrorBanner) Color(0x33F87171) else MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             1.dp,
@@ -1399,7 +1300,7 @@ fun QuickTransferScreen(
                             statusText,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isErrorBanner) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                         )
                     }
                 }
@@ -1413,7 +1314,8 @@ fun QuickTransferScreen(
                         ) {
                             Text("QuickTransfer", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             OutlinedButton(
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 border = BorderStroke(1.dp, if (liveCount > 0) tokens.accent else cardBorderColor),
                                 onClick = {
                                     refreshJobs()
@@ -1428,12 +1330,12 @@ fun QuickTransferScreen(
                         Spacer(Modifier.height(10.dp))
                         if (pendingSharedUris.isNotEmpty()) {
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 color = tokens.accent.copy(alpha = 0.16f),
                                 border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                             ) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
                                         "Ready to send ${pendingSharedUris.size} shared file(s) — tap a device below.",
                                         fontSize = 12.5.sp,
@@ -1442,7 +1344,8 @@ fun QuickTransferScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (peers.size == 1) {
                                             Button(
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                shape = RoundedCornerShape(999.dp),
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                                 onClick = {
                                                     val target = peers.first()
                                                     val uris = pendingSharedUris
@@ -1452,16 +1355,19 @@ fun QuickTransferScreen(
                                                 },
                                             ) { Text("Send to ${peers.first().displayName}", fontSize = 12.sp) }
                                         }
-                                        TextButton(onClick = {
-                                            onConsumeSharedUris()
-                                            setStatus("Shared files cleared.")
-                                        }) { Text("Cancel", fontSize = 12.sp) }
+                                        TextButton(
+                                            shape = RoundedCornerShape(999.dp),
+                                            onClick = {
+                                                onConsumeSharedUris()
+                                                setStatus("Shared files cleared.")
+                                            },
+                                        ) { Text("Cancel", fontSize = 12.sp) }
                                     }
                                 }
                             }
                         }
                         if (peers.isEmpty()) {
-                            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Box(Modifier.weight(1f).fillMaxWidth().padding(bottom = 86.dp), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("No paired devices yet", style = MaterialTheme.typography.titleMedium)
                                     Text(
@@ -1469,7 +1375,10 @@ fun QuickTransferScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                                     )
-                                    Button(onClick = { tab = 2; refreshDiscovered(); refreshLocalIps() }) {
+                                    Button(
+                                        shape = RoundedCornerShape(999.dp),
+                                        onClick = { tab = 2; refreshDiscovered(); refreshLocalIps() },
+                                    ) {
                                         Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(8.dp))
                                         Text("Connect a Device")
@@ -1477,23 +1386,30 @@ fun QuickTransferScreen(
                                 }
                             }
                         } else {
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LazyColumn(
+                                contentPadding = PaddingValues(bottom = 96.dp),
+                                verticalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
                                 items(peers, key = { it.deviceId }) { p ->
                                     val isOn = peerOnlineMap[p.deviceId] == true
                                     val lat = peerLatencyMap[p.deviceId]
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(22.dp),
                                         color = MaterialTheme.colorScheme.surface,
                                         border = glassBorder,
-                                        modifier = Modifier.fillMaxWidth().clickable {
-                                            selectedPeer = p
-                                            refreshMessages(p.deviceId)
-                                            if (pendingSharedUris.isNotEmpty()) {
-                                                val uris = pendingSharedUris
-                                                onConsumeSharedUris()
-                                                sendUrisToPeer(p, uris)
-                                            }
-                                        },
+                                        shadowElevation = 2.dp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(22.dp))
+                                            .clickable {
+                                                selectedPeer = p
+                                                refreshMessages(p.deviceId)
+                                                if (pendingSharedUris.isNotEmpty()) {
+                                                    val uris = pendingSharedUris
+                                                    onConsumeSharedUris()
+                                                    sendUrisToPeer(p, uris)
+                                                }
+                                            },
                                     ) {
                                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Box(
@@ -1520,199 +1436,33 @@ fun QuickTransferScreen(
                     }
 
                     1 -> {
-                        val quickRoots = remember(vaultDir) {
-                            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                            listOf(
-                                "Downloads" to dl,
-                                "QT Saved" to File(dl, "QuickTransfer"),
-                                "App Vault" to File(vaultDir),
-                                "Documents" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
-                                "Pictures" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-                                "Movies" to Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                                "Internal" to internalRoot,
-                            )
-                        }
-                        val displayedEntries = remember(folderEntries, fileSearch, fileSort) {
-                            val q = fileSearch.trim()
-                            val filtered = if (q.isEmpty()) folderEntries else folderEntries.filter { it.name.contains(q, ignoreCase = true) }
-                            when (fileSort) {
-                                "size" -> filtered.sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { if (it.isDirectory) 0L else it.length() }.thenBy { it.name.lowercase(Locale.US) })
-                                "newest" -> filtered.sortedWith(compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() })
-                                else -> filtered.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Files", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                OutlinedButton(
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    onClick = { showNewFolderDialog = true },
-                                ) {
-                                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Folder", fontSize = 11.5.sp)
+                        FilesTab(
+                            activity = activity,
+                            vaultDir = vaultDir,
+                            hasAllFilesAccess = hasAllFilesAccess,
+                            peers = peers,
+                            tokens = tokens,
+                            borderColor = cardBorderColor,
+                            onSendPaths = { paths ->
+                                if (peers.size == 1) {
+                                    sendPathsToPeer(peers.first(), paths)
+                                } else if (peers.size > 1) {
+                                    pendingSendPaths = paths
                                 }
-                                if (selectedLocalPaths.isNotEmpty() && peers.isNotEmpty()) {
-                                    Button(onClick = {
-                                        if (peers.size == 1) {
-                                            val targetPeer = peers.first()
-                                            val paths = selectedLocalPaths.toList()
-                                            selectedLocalPaths = emptySet()
-                                            sendPathsToPeer(targetPeer, paths)
-                                        } else {
-                                            showPeerPickerForSend = true
-                                        }
-                                    }) { Text("Send (${selectedLocalPaths.size})") }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                quickRoots.forEach { (label, dir) ->
-                                    val active = currentFolder.absolutePath == dir.absolutePath
-                                    OutlinedButton(
-                                        border = BorderStroke(1.dp, if (active) tokens.accent else cardBorderColor),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        onClick = {
-                                            dir.mkdirs()
-                                            currentFolder = dir
-                                            selectedLocalPaths = emptySet()
-                                            fileSearch = ""
-                                        },
-                                    ) { Text(label, fontSize = 11.5.sp) }
-                                }
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedTextField(
-                                    value = fileSearch,
-                                    onValueChange = { fileSearch = it },
-                                    placeholder = { Text("Search folder…", fontSize = 12.sp) },
-                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                listOf("name" to "Name", "size" to "Size", "newest" to "New").forEach { (id, lbl) ->
-                                    val active = fileSort == id
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (active) tokens.accent.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, if (active) tokens.accent else cardBorderColor),
-                                        modifier = Modifier.clickable { fileSort = id },
-                                    ) {
-                                        Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp))
-                                    }
-                                }
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = glassBorder,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    IconButton(
-                                        enabled = currentFolder.parentFile != null,
-                                        onClick = {
-                                            currentFolder.parentFile?.let {
-                                                currentFolder = it
-                                                selectedLocalPaths = emptySet()
-                                                fileSearch = ""
-                                            }
-                                        },
-                                    ) { Icon(Icons.Default.ArrowUpward, contentDescription = "Up") }
-                                    Text(
-                                        currentFolder.absolutePath,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 1,
-                                        color = tokens.muted,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    IconButton(onClick = { folderRefreshTick++ }) {
-                                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                                    }
-                                }
-                            }
-                            if (displayedEntries.isEmpty()) {
-                                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        when {
-                                            fileSearch.isNotBlank() -> "No matches for '$fileSearch'."
-                                            !hasAllFilesAccess -> "Grant All Files Access in Settings to browse all folders."
-                                            else -> "Folder is empty."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = tokens.muted,
-                                    )
-                                }
-                            } else {
-                                LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(displayedEntries, key = { it.absolutePath }) { f ->
-                                        val isChecked = f.absolutePath in selectedLocalPaths
-                                        Surface(
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = if (isChecked) tokens.accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
-                                            border = if (isChecked) BorderStroke(1.dp, tokens.accent) else glassBorder,
-                                            modifier = Modifier.fillMaxWidth().clickable {
-                                                if (f.isDirectory) {
-                                                    currentFolder = f
-                                                    selectedLocalPaths = emptySet()
-                                                    fileSearch = ""
-                                                } else {
-                                                    val err = FileActions.openFile(activity, f.absolutePath, f.name)
-                                                    if (err != null) Toast.makeText(activity, err, Toast.LENGTH_LONG).show()
-                                                }
-                                            },
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            ) {
-                                                if (f.isFile) {
-                                                    Checkbox(
-                                                        checked = isChecked,
-                                                        onCheckedChange = { ck ->
-                                                            selectedLocalPaths = if (ck) selectedLocalPaths + f.absolutePath
-                                                            else selectedLocalPaths - f.absolutePath
-                                                        },
-                                                    )
-                                                } else {
-                                                    Icon(Icons.Default.Folder, contentDescription = null, tint = tokens.accent, modifier = Modifier.padding(horizontal = 12.dp))
-                                                }
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(f.name, fontWeight = FontWeight.Medium, fontSize = 13.5.sp, maxLines = 1)
-                                                    Text(
-                                                        if (f.isDirectory) "Folder" else FileActions.formatBytes(f.length()),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = tokens.muted,
-                                                    )
-                                                }
-                                                IconButton(
-                                                    modifier = Modifier.size(32.dp),
-                                                    onClick = { confirmDeleteFile = f },
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.DeleteOutline,
-                                                        contentDescription = "Delete",
-                                                        tint = tokens.muted,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                            },
+                            onBackAtRoot = {
+                                tab = 0
+                                refreshPeers()
+                            },
+                        )
                     }
 
                     2 -> {
                         Column(
-                            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 96.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text("Connect Device", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -1720,8 +1470,8 @@ fun QuickTransferScreen(
                             // 1. Primary 1-Tap Action: In-App QR Scanner
                             Button(
                                 onClick = { startQrScan() },
-                                modifier = Modifier.fillMaxWidth().height(50.dp),
-                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(52.dp),
+                                shape = RoundedCornerShape(999.dp),
                             ) {
                                 Icon(Icons.Default.QrCodeScanner, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
@@ -1730,7 +1480,7 @@ fun QuickTransferScreen(
 
                             // 2. Nearby Devices (Auto-discovery + Hotspot Sweep)
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(22.dp),
                                 color = MaterialTheme.colorScheme.surface,
                                 border = glassBorder,
                                 modifier = Modifier.fillMaxWidth(),
@@ -1770,7 +1520,7 @@ fun QuickTransferScreen(
                                     } else {
                                         discovered.forEach { d ->
                                             Surface(
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = RoundedCornerShape(18.dp),
                                                 color = MaterialTheme.colorScheme.background.copy(alpha = 0.45f),
                                                 border = glassBorder,
                                                 modifier = Modifier.fillMaxWidth().clickable {
@@ -1815,7 +1565,7 @@ fun QuickTransferScreen(
 
                             // 3. This Phone Info
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(22.dp),
                                 color = MaterialTheme.colorScheme.surface,
                                 border = glassBorder,
                                 modifier = Modifier.fillMaxWidth(),
@@ -1834,7 +1584,7 @@ fun QuickTransferScreen(
 
                             // 4. Collapsible Manual Fallback
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(22.dp),
                                 color = MaterialTheme.colorScheme.surface,
                                 border = glassBorder,
                                 modifier = Modifier.fillMaxWidth(),
@@ -1905,7 +1655,10 @@ fun QuickTransferScreen(
 
                     3 -> {
                         Column(
-                            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                            modifier = Modifier
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState())
+                                .padding(bottom = 96.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -1946,7 +1699,7 @@ fun QuickTransferScreen(
                                         ThemeMaterial.entries.forEach { mat ->
                                             val selected = themeMaterial == mat
                                             Surface(
-                                                shape = RoundedCornerShape(12.dp),
+                                                shape = RoundedCornerShape(18.dp),
                                                 color = if (selected) tokens.accent.copy(alpha = 0.18f) else tokens.windowBg.copy(alpha = 0.55f),
                                                 border = BorderStroke(1.dp, if (selected) tokens.accent else cardBorderColor),
                                                 modifier = Modifier.weight(1f).clickable { onSetMaterial(mat) },
@@ -1966,7 +1719,7 @@ fun QuickTransferScreen(
                                                 val sw = if (isDark) pal.dark else pal.light
                                                 val selected = themePalette == pal.id
                                                 Surface(
-                                                    shape = RoundedCornerShape(12.dp),
+                                                    shape = RoundedCornerShape(999.dp),
                                                     color = if (selected) tokens.accent.copy(alpha = 0.18f) else tokens.windowBg.copy(alpha = 0.55f),
                                                     border = BorderStroke(1.dp, if (selected) tokens.accent else cardBorderColor),
                                                     modifier = Modifier.weight(1f).clickable { onSetPalette(pal.id) },
@@ -1992,7 +1745,7 @@ fun QuickTransferScreen(
                                 }
                             }
 
-                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text("Duplicate File Handling", fontWeight = FontWeight.SemiBold)
                                     Text(
@@ -2008,7 +1761,7 @@ fun QuickTransferScreen(
                                         ).forEach { (id, label) ->
                                             val active = conflictPolicy == id
                                             Surface(
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = RoundedCornerShape(999.dp),
                                                 color = if (active) tokens.accent.copy(alpha = 0.18f) else tokens.windowBg.copy(alpha = 0.55f),
                                                 border = BorderStroke(1.dp, if (active) tokens.accent else cardBorderColor),
                                                 modifier = Modifier.weight(1f).clickable {
@@ -2027,7 +1780,7 @@ fun QuickTransferScreen(
                             }
 
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                                Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Row(
@@ -2071,7 +1824,7 @@ fun QuickTransferScreen(
                                 }
                             }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                                Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text("Notifications", fontWeight = FontWeight.SemiBold)
@@ -2091,7 +1844,7 @@ fun QuickTransferScreen(
                                 }
                             }
 
-                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
                                         Text("Background Battery", fontWeight = FontWeight.SemiBold)
@@ -2117,7 +1870,7 @@ fun QuickTransferScreen(
                                 }
                             }
 
-                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
@@ -2186,7 +1939,7 @@ fun QuickTransferScreen(
                                 }
                             }
 
-                            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
@@ -2209,6 +1962,27 @@ fun QuickTransferScreen(
                     }
                 }
             }
+        }
+
+        if (selectedPeer == null) {
+            FloatingPillNavBar(
+                selectedTab = tab,
+                tokens = tokens,
+                containerColor = navBgColor,
+                borderColor = cardBorderColor,
+                onSelect = { next ->
+                    tab = next
+                    when (next) {
+                        0 -> refreshPeers()
+                        2 -> {
+                            refreshQr()
+                            refreshDiscovered()
+                            refreshLocalIps()
+                        }
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
 }

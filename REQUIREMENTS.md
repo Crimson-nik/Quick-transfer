@@ -79,4 +79,14 @@ Status legend: **Done** · **In Progress** · **Partial** · **Pending**
   - Added `nativeSetConflictPolicy` (single clean export, removed duplicates) + optimized `nativeCheckPeerOnline` SQLite writes/flush check; added Android **Duplicate File Handling** card in Settings, **Unpair confirmation dialog**, **Transfers button & modal**, **inline downsampled image thumbnails** in chat bubbles, and **`Files` tab** upgrades (search, sort by Name/Size/New, `+ Folder`, Delete confirm, and target peer picker when `>1` paired device).
   - Note: Rust FFI passes `cargo clippy --workspace -- -D warnings`; Android Kotlin compilation runs in GitHub Actions (`android-apk.yml`).
 
+## Android Samsung My Files Overhaul, Rust File Search & Floating Pill UI
+- [x] **Done** — **Pure-Rust recursive file search engine** (`crates/transfer-ffi/src/fs_search.rs` + `nativeSearchFiles` JNI): iterative DFS (no stack overflow), skips hidden dot-files & `Android/data`/`Android/obb`, exact/prefix/substring ranking + category filter, 2 unit tests passing.
+- [x] **Done** — **Samsung My Files–style `Files` tab** (`ui/FilesTab.kt` + `util/MediaQuery.kt`):
+  - **Recent files** horizontal carousel with real downsampled image thumbnails, relative timestamps, tap-to-open, corner multi-select circle.
+  - **2×4 Categories grid** (`Images`, `Videos`, `Audio`, `Documents`, `Downloads`, `APKs`, `QT Saved`, `Archives`).
+  - **Quick Shortcuts** auto-detected on device: `WhatsApp Images`, `WhatsApp Video`, `WhatsApp Docs`, `WhatsApp Audio`, `WA Business`, `Camera`, `Screenshots`, `Telegram`, `Downloads`, `QT Saved`, `App Vault`.
+  - **Storage section**: live `StatFs` bar for `Internal storage` + auto-detected `SD card` + `QuickTransfer Vault`.
+  - **Folder Browser**: clickable auto-scrolling breadcrumbs, native `BackHandler` walking cleanly up folders → My Files Home → Devices, Rust search toggle (`All` / `Here`) with `ms` timing readout, sort pills (`Name`/`Size`/`Date` ↑↓), `+ New` folder, `Rename`, `Delete` confirm, inline photo thumbnails.
+- [x] **Done** — **Floating Pill UI** (`ui/FloatingUi.kt` + `MainActivity.kt`): floating translucent capsule `FloatingPillNavBar`, floating pill multi-select `FloatingSelectionPill`, pill chips/inputs/buttons, and `RoundedCornerShape(22.dp)` floating cards across Devices, Files, Connect, Chat, and Settings (content scrolls smoothly behind the bottom capsule!).
+
 - [ ] **Deferred for UI Refinement / Final Polish** — Android OpenGL ES 3.00 `ParticleRays` shader + Compose spring widgets, Windows Firewall final fix ("by book"), PC clipboard image push / optional system tray / keep-awake, Windows/Linux installers & final E2E QA matrix.
