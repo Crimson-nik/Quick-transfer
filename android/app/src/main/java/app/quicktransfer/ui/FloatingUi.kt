@@ -62,6 +62,7 @@ fun FloatingPillNavBar(
         Surface(
             shape = RoundedCornerShape(999.dp),
             color = containerColor,
+            contentColor = tokens.text,
             border = BorderStroke(1.dp, borderColor),
             shadowElevation = 14.dp,
             modifier = Modifier.fillMaxWidth().height(64.dp),
@@ -133,6 +134,7 @@ fun FloatingSelectionPill(
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = tokens.contentBg.copy(alpha = 0.96f),
+        contentColor = tokens.text,
         border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.6f)),
         shadowElevation = 12.dp,
         modifier = modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -200,6 +202,7 @@ fun PillChip(
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = if (active) tokens.accent.copy(alpha = 0.22f) else tokens.contentBg.copy(alpha = 0.55f),
+        contentColor = if (active) tokens.accent else tokens.text,
         border = BorderStroke(1.dp, if (active) tokens.accent else borderColor),
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
@@ -228,6 +231,20 @@ fun PillChip(
         }
     }
 }
+
+@Composable
+fun qtTextFieldColors(tokens: PaletteTokens): TextFieldColors =
+    OutlinedTextFieldDefaults.colors(
+        focusedTextColor = tokens.text,
+        unfocusedTextColor = tokens.text,
+        focusedLabelColor = tokens.accent,
+        unfocusedLabelColor = tokens.muted,
+        focusedPlaceholderColor = tokens.muted,
+        unfocusedPlaceholderColor = tokens.muted,
+        focusedBorderColor = tokens.accent,
+        unfocusedBorderColor = tokens.border,
+        cursorColor = tokens.accent,
+    )
 
 data class CategoryVisual(val icon: ImageVector, val tint: Color)
 

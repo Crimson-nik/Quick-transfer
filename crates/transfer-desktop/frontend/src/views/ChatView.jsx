@@ -80,7 +80,7 @@ export default function ChatView({
               className="btn"
               onClick={() =>
                 invoke('push_clipboard', { peerId: activePeer.device_id })
-                  .then(() => notify('Clipboard sent!', activePeer.display_name))
+                  .then(msg => notify('Clipboard sent!', msg || activePeer.display_name))
                   .catch(e => notify('Clipboard error', String(e)))
               }
             >

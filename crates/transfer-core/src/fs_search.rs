@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
-use transfer_core::category_folder;
+use crate::vault::category_folder;
 
 const MAX_VISITED_DIRS: usize = 12_000;
 const MAX_DEPTH: usize = 10;

@@ -644,7 +644,40 @@ export default function App() {
                   const info = threadMap[peer.device_id];
                   const Icon = peer.platform === 'android' ? Smartphone : Laptop;
                   return (
-                    <div key={peer.device_id} className="peer-row-wrap">
+                    <div
+                      key={peer.device_id}
+                      className="peer-row-wrap"
+                      onDragOver={e => {
+                        if (e.dataTransfer.types?.includes('application/x-qt-paths')) {
+                          e.preventDefault();
+                          e.currentTarget.style.outline = '1.5px solid var(--accent)';
+                          e.currentTarget.style.borderRadius = '12px';
+                        }
+                      }}
+                      onDragLeave={e => {
+                        e.currentTarget.style.outline = '';
+                      }}
+                      onDrop={async e => {
+                        e.currentTarget.style.outline = '';
+                        const raw = e.dataTransfer.getData('application/x-qt-paths');
+                        if (!raw) return;
+                        e.preventDefault();
+                        try {
+                          const paths = JSON.parse(raw);
+                          if (Array.isArray(paths) && paths.length > 0) {
+                            const msg = await invoke('send_paths', { peerId: peer.device_id, paths });
+                            notify(`Sent to ${peer.display_name}!`, msg);
+                            setActivePeerId(peer.device_id);
+                            setView('chat');
+                            loadMessages(peer.device_id, search, filter);
+                            loadSnapshot();
+                            loadTransferJobs();
+                          }
+                        } catch (err) {
+                          notify('Send failed', String(err));
+                        }
+                      }}
+                    >
                       <button className={`peer-item${isActive ? ' active' : ''}`} title={peer.display_name} onClick={() => { setActivePeerId(peer.device_id); setView('chat'); }}>
                         <div className="peer-avatar">
                           <Icon size={16} />

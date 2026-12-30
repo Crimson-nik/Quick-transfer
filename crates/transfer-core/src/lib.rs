@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod client;
 pub mod doctor;
 pub mod error;
+pub mod fs_search;
 pub mod identity;
 pub mod pairing;
 pub mod server;
@@ -20,6 +21,7 @@ pub use client::{
 };
 pub use doctor::{run_doctor, CheckStatus, DoctorCheck, DoctorReport};
 pub use error::EngineError;
+pub use fs_search::{search_files, SearchEntry, SearchResponse};
 pub use identity::{
     ensure_crypto_provider, load_or_create_identity, short_fingerprint, sha256_fingerprint_hex,
 };

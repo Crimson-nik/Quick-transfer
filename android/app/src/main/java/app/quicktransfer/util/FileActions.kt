@@ -57,6 +57,7 @@ object FileActions {
         return when (ext) {
             "md", "markdown", "txt", "log", "csv", "toml", "json", "xml", "rs", "kt", "js", "py" -> "text/plain"
             "jpg", "jpeg" -> "image/jpeg"
+            "bmp" -> "image/bmp"
             "png" -> "image/png"
             "webp" -> "image/webp"
             "gif" -> "image/gif"

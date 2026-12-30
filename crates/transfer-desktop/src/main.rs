@@ -124,6 +124,7 @@ fn main() {
             commands::files::list_drives,
             commands::files::list_quick_places,
             commands::files::list_directory,
+            commands::files::search_files,
             commands::files::scan_vault_breakdown,
             commands::files::create_folder,
             commands::files::rename_entry,

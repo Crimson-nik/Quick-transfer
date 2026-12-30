@@ -63,6 +63,24 @@ pub async fn list_directory(path: String, show_hidden: bool) -> Result<DirListin
 }
 
 #[tauri::command]
+pub async fn search_files(
+    root: String,
+    query: String,
+    max_results: Option<usize>,
+    category: Option<String>,
+) -> Result<transfer_core::SearchResponse, String> {
+    let root_path = normalize_local_path(&root);
+    if !root_path.exists() || !root_path.is_dir() {
+        return Err("Folder not found or inaccessible.".into());
+    }
+    let limit = max_results.unwrap_or(100).clamp(1, 300);
+    let cat = category.unwrap_or_default();
+    tokio::task::spawn_blocking(move || transfer_core::search_files(&root_path, &query, limit, &cat))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn scan_vault_breakdown(state: State<'_, AppState>) -> Result<StorageBreakdown, String> {
     let vault = state
         .engine

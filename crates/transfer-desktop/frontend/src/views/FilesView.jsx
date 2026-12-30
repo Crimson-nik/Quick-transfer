@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { motion } from 'motion/react';
 import {
@@ -47,9 +47,51 @@ export default function FilesView({
   notify,
   loadSnapshot,
 }) {
+  const [deepSearch, setDeepSearch] = useState(false);
+  const [deepResults, setDeepResults] = useState([]);
+  const [deepMeta, setDeepMeta] = useState(null);
+  const [deepBusy, setDeepBusy] = useState(false);
+
+  useEffect(() => {
+    const q = fileSearch.trim();
+    if (!deepSearch || !currentDir || q.length < 2) {
+      setDeepResults([]);
+      setDeepMeta(null);
+      setDeepBusy(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setDeepBusy(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await invoke('search_files', { root: currentDir, query: q, maxResults: 120, category: '' });
+        if (!cancelled) {
+          setDeepMeta({ elapsedMs: res.elapsed_ms, truncated: res.truncated, count: (res.entries || []).length });
+          setDeepResults((res.entries || []).map(e => ({
+            path: e.path,
+            name: e.name,
+            is_dir: e.is_dir,
+            size_bytes: e.size,
+            modified_secs: e.modified_secs,
+            category: e.is_dir ? 'folder' : e.category.toLowerCase(),
+            ext: e.name.includes('.') ? e.name.split('.').pop().toLowerCase() : '',
+            parent_path: e.parent_path,
+          })));
+        }
+      } catch {
+        if (!cancelled) setDeepResults([]);
+      } finally {
+        if (!cancelled) setDeepBusy(false);
+      }
+    }, 180);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [deepSearch, currentDir, fileSearch]);
+
   const activeDrive = drives.find(d => currentDir && currentDir.startsWith(d.root)) || drives[0] || null;
-  const filteredEntries = (dirListing.entries || [])
-    .filter(e => !fileSearch.trim() || e.name.toLowerCase().includes(fileSearch.trim().toLowerCase()))
+  const usingDeep = deepSearch && fileSearch.trim().length >= 2;
+  const sourceRows = usingDeep ? deepResults : (dirListing.entries || []);
+  const filteredEntries = sourceRows
+    .filter(e => usingDeep || !fileSearch.trim() || e.name.toLowerCase().includes(fileSearch.trim().toLowerCase()))
     .slice()
     .sort((a, b) => {
       if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
@@ -187,7 +229,15 @@ export default function FilesView({
                 ))
               )}
             </div>
-            <input className="input" style={{ width: 150, padding: '7px 12px' }} placeholder="Filter…" value={fileSearch} onChange={e => setFileSearch(e.target.value)} />
+            <input className="input" style={{ width: 150, padding: '7px 12px' }} placeholder={deepSearch ? 'Deep search (Rust)…' : 'Filter…'} value={fileSearch} onChange={e => setFileSearch(e.target.value)} />
+            <button
+              type="button"
+              className={`btn-ghost-sm${deepSearch ? ' active' : ''}`}
+              title="Toggle recursive Rust search across subfolders"
+              onClick={() => setDeepSearch(v => !v)}
+            >
+              {deepSearch ? (deepBusy ? 'Searching…' : 'Deep') : 'Here'}
+            </button>
             {selectedFiles.length > 0 && (
               <button className="btn btn-primary" onClick={onSendSelected}>
                 <Send size={13} /> Send ({selectedFiles.length})
@@ -223,6 +273,12 @@ export default function FilesView({
             </div>
           </div>
 
+          {usingDeep && deepMeta && (
+            <div className="card-desc" style={{ padding: '0 4px', fontSize: 11.5 }}>
+              {deepMeta.count}{deepMeta.truncated ? '+' : ''} match(es) across subfolders · {deepMeta.elapsedMs} ms (Rust)
+            </div>
+          )}
+
           <div className={fmLayout === 'grid' ? 'fm-grid' : 'fm-list'}>
             {dirError ? (
               <div className="empty-state">
@@ -242,9 +298,14 @@ export default function FilesView({
               filteredEntries.map(entry => {
                 const sel = selectedFiles.includes(entry.path);
                 const tagColor = entry.category === 'folder' ? '#ffbf4a' : entry.category === 'video' ? '#688dff' : entry.category === 'image' ? '#3ec8ab' : entry.category === 'document' ? '#ffb254' : '#c68fff';
+                const handleDragStart = e => {
+                  const payload = sel ? selectedFiles : [entry.path];
+                  e.dataTransfer.setData('application/x-qt-paths', JSON.stringify(payload));
+                  e.dataTransfer.effectAllowed = 'copy';
+                };
                 if (fmLayout === 'grid') {
                   return (
-                    <div key={entry.path} className={`fm-card${sel ? ' selected' : ''}`}>
+                    <div key={entry.path} draggable onDragStart={handleDragStart} className={`fm-card${sel ? ' selected' : ''}`}>
                       <div className="row-wrap" style={{ justifyContent: 'space-between', width: '100%' }}>
                         <input
                           type="checkbox"
@@ -270,7 +331,7 @@ export default function FilesView({
                   );
                 }
                 return (
-                  <div key={entry.path} className={`fm-row${sel ? ' selected' : ''}`}>
+                  <div key={entry.path} draggable onDragStart={handleDragStart} className={`fm-row${sel ? ' selected' : ''}`}>
                     <input
                       type="checkbox"
                       checked={sel}

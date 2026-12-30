@@ -410,33 +410,106 @@ pub async fn retry_transfer_job(
     send_paths_internal(&app, &engine, &job.peer_id, vec![PathBuf::from(local_path)], policy).await
 }
 
+fn encode_rgba_to_bmp(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 || rgba.len() < width * height * 4 {
+        return Err("Clipboard image buffer was empty or invalid.".into());
+    }
+    let row_raw = width * 3;
+    let row_pad = (4 - (row_raw % 4)) % 4;
+    let stride = row_raw + row_pad;
+    let pixel_bytes = stride
+        .checked_mul(height)
+        .ok_or_else(|| "Clipboard image too large.".to_owned())?;
+    let file_size = 54u32
+        .checked_add(u32::try_from(pixel_bytes).map_err(|_| "Clipboard image too large.")?)
+        .ok_or_else(|| "Clipboard image too large.".to_owned())?;
+
+    let mut out = Vec::with_capacity(file_size as usize);
+    // BITMAPFILEHEADER (14 bytes)
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&file_size.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    // BITMAPINFOHEADER (40 bytes)
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(width as i32).to_le_bytes());
+    out.extend_from_slice(&(height as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+    out.extend_from_slice(&2835u32.to_le_bytes());
+    out.extend_from_slice(&2835u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+
+    let pad = [0u8; 3];
+    for y in (0..height).rev() {
+        let row_start = y * width * 4;
+        for x in 0..width {
+            let i = row_start + x * 4;
+            out.push(rgba[i + 2]);
+            out.push(rgba[i + 1]);
+            out.push(rgba[i]);
+        }
+        out.extend_from_slice(&pad[..row_pad]);
+    }
+    Ok(out)
+}
+
 #[tauri::command]
-pub async fn push_clipboard(state: State<'_, AppState>, peer_id: String) -> Result<(), String> {
+pub async fn push_clipboard(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    peer_id: String,
+) -> Result<String, String> {
     let engine = get_engine(&state)?;
     let peer = find_peer(&engine, &peer_id)?;
     let addr = resolve_peer_addr(&engine, &peer)?;
-    let text = arboard::Clipboard::new()
-        .and_then(|mut cb| cb.get_text())
-        .map_err(|e| format!("Could not read clipboard text: {e}"))?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Err("Clipboard is empty.".into());
+
+    let mut cb = arboard::Clipboard::new()
+        .map_err(|e| format!("Could not access clipboard: {e}"))?;
+
+    if let Ok(text) = cb.get_text() {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            let kind = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                ClipboardKind::Url
+            } else {
+                ClipboardKind::Text
+            };
+            let payload = ClipboardPayload {
+                kind,
+                text: Some(text),
+                image_base64: None,
+                mime_type: Some("text/plain".into()),
+                auto_open_url: false,
+            };
+            send_clipboard(&engine.identity, &engine.storage, &peer, addr, &payload)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(if kind == ClipboardKind::Url {
+                "Sent clipboard link".into()
+            } else {
+                "Sent clipboard text".into()
+            });
+        }
     }
-    let kind = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        ClipboardKind::Url
-    } else {
-        ClipboardKind::Text
-    };
-    let payload = ClipboardPayload {
-        kind,
-        text: Some(text),
-        image_base64: None,
-        mime_type: Some("text/plain".into()),
-        auto_open_url: false,
-    };
-    send_clipboard(&engine.identity, &engine.storage, &peer, addr, &payload)
-        .await
-        .map_err(|e| e.to_string())
+
+    if let Ok(img) = cb.get_image() {
+        let (w, h) = (img.width, img.height);
+        let bmp = encode_rgba_to_bmp(w, h, &img.bytes)?;
+        let ts = transfer_storage::now_unix_secs();
+        let tmp_path = crate::config::config_dir().join(format!("clipboard_{ts}.bmp"));
+        std::fs::write(&tmp_path, &bmp).map_err(|e| format!("Could not stage image: {e}"))?;
+        let policy = current_conflict_policy(&state);
+        let res = send_paths_internal(&app, &engine, &peer_id, vec![tmp_path.clone()], policy).await;
+        let _ = std::fs::remove_file(&tmp_path);
+        return res.map(|_| format!("Sent clipboard image ({w}×{h})"));
+    }
+
+    Err("Clipboard has no text or image.".into())
 }
 
 #[tauri::command]

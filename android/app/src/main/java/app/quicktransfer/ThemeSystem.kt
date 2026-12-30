@@ -5,9 +5,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
 enum class ThemeMaterial(val id: String, val label: String, val hint: String) {
-    SOLID("solid", "Solid", "Crisp flat palette"),
-    MICA("mica", "Mica", "Soft ambient tint"),
-    FROSTED("frosted", "Frosted", "Translucent nebula");
+    SOLID("solid", "Solid", "Crisp flat"),
+    MICA("mica", "Mica", "Soft tint"),
+    FROSTED("frosted", "Frosted", "Glass nebula"),
+    LIVE_RAYS("rays", "Live Rays", "GLES 3.00");
 
     companion object {
         fun fromId(id: String?): ThemeMaterial =
@@ -40,6 +41,8 @@ object QuickTransferThemes {
     private const val KEY_DARK = "theme_dark"
     private const val KEY_MATERIAL = "theme_material"
     private const val KEY_PALETTE = "theme_palette"
+    private const val KEY_PARTICLES = "theme_particle_count"
+    private const val KEY_ONBOARDING_DONE = "onboarding_done"
 
     val palettes: List<AppPalette> = listOf(
         AppPalette(
@@ -222,6 +225,7 @@ object QuickTransferThemes {
             ThemeMaterial.SOLID -> tokens.contentBg
             ThemeMaterial.MICA -> tokens.contentBg.copy(alpha = if (isDark) 0.88f else 0.92f)
             ThemeMaterial.FROSTED -> tokens.contentBg.copy(alpha = if (isDark) 0.62f else 0.72f)
+            ThemeMaterial.LIVE_RAYS -> tokens.contentBg.copy(alpha = if (isDark) 0.56f else 0.68f)
         }
 
     fun navColor(tokens: PaletteTokens, material: ThemeMaterial, isDark: Boolean): Color =
@@ -229,13 +233,15 @@ object QuickTransferThemes {
             ThemeMaterial.SOLID -> tokens.sidebarBg
             ThemeMaterial.MICA -> tokens.sidebarBg.copy(alpha = if (isDark) 0.92f else 0.94f)
             ThemeMaterial.FROSTED -> tokens.sidebarBg.copy(alpha = if (isDark) 0.72f else 0.78f)
+            ThemeMaterial.LIVE_RAYS -> tokens.sidebarBg.copy(alpha = if (isDark) 0.66f else 0.76f)
         }
 
     fun borderColor(tokens: PaletteTokens, material: ThemeMaterial, isDark: Boolean): Color =
         when (material) {
             ThemeMaterial.SOLID -> tokens.border
             ThemeMaterial.MICA -> tokens.border.copy(alpha = 0.72f)
-            ThemeMaterial.FROSTED -> if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF0F172A).copy(alpha = 0.12f)
+            ThemeMaterial.FROSTED, ThemeMaterial.LIVE_RAYS ->
+                if (isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF0F172A).copy(alpha = 0.12f)
         }
 
     fun backgroundBrush(tokens: PaletteTokens, material: ThemeMaterial): Brush =
@@ -248,7 +254,7 @@ object QuickTransferThemes {
                     tokens.nebulaB.copy(alpha = 0.35f),
                 ),
             )
-            ThemeMaterial.FROSTED -> Brush.linearGradient(
+            ThemeMaterial.FROSTED, ThemeMaterial.LIVE_RAYS -> Brush.linearGradient(
                 listOf(
                     tokens.nebulaA,
                     tokens.windowBg,
@@ -258,22 +264,46 @@ object QuickTransferThemes {
             )
         }
 
-    data class SavedTheme(val isDark: Boolean, val material: ThemeMaterial, val paletteId: String)
+    data class SavedTheme(
+        val isDark: Boolean,
+        val material: ThemeMaterial,
+        val paletteId: String,
+        val particleCount: Int = 6000,
+    )
 
     fun load(context: Context): SavedTheme {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val isDark = prefs.getBoolean(KEY_DARK, true)
         val material = ThemeMaterial.fromId(prefs.getString(KEY_MATERIAL, ThemeMaterial.SOLID.id))
         val paletteId = prefs.getString(KEY_PALETTE, "midnight") ?: "midnight"
-        return SavedTheme(isDark, material, paletteId)
+        val particleCount = prefs.getInt(KEY_PARTICLES, 6000)
+        return SavedTheme(isDark, material, paletteId, particleCount)
     }
 
-    fun save(context: Context, isDark: Boolean, material: ThemeMaterial, paletteId: String) {
+    fun save(
+        context: Context,
+        isDark: Boolean,
+        material: ThemeMaterial,
+        paletteId: String,
+        particleCount: Int = 6000,
+    ) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_DARK, isDark)
             .putString(KEY_MATERIAL, material.id)
             .putString(KEY_PALETTE, paletteId)
+            .putInt(KEY_PARTICLES, particleCount)
+            .apply()
+    }
+
+    fun isOnboardingDone(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ONBOARDING_DONE, false)
+
+    fun setOnboardingDone(context: Context, done: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ONBOARDING_DONE, done)
             .apply()
     }
 }

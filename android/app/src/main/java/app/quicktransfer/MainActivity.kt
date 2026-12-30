@@ -58,7 +58,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import app.quicktransfer.data.*
 import app.quicktransfer.ui.FilesTab
 import app.quicktransfer.ui.FloatingPillNavBar
+import app.quicktransfer.ui.ParticleRaysBackdrop
+import app.quicktransfer.ui.PermissionsOnboardingDialog
 import app.quicktransfer.ui.TransfersDialog
+import app.quicktransfer.ui.qtTextFieldColors
+import app.quicktransfer.util.BackgroundTransferManager
 import app.quicktransfer.util.FileActions
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -91,6 +95,7 @@ class MainActivity : ComponentActivity() {
             var isDark by remember { mutableStateOf(initialTheme.isDark) }
             var themeMaterial by remember { mutableStateOf(initialTheme.material) }
             var themePalette by remember { mutableStateOf(initialTheme.paletteId) }
+            var particleCount by remember { mutableIntStateOf(initialTheme.particleCount) }
             val tokens = remember(themePalette, isDark) {
                 QuickTransferThemes.resolve(themePalette, isDark)
             }
@@ -117,11 +122,17 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            fun persist(nextDark: Boolean = isDark, nextMat: ThemeMaterial = themeMaterial, nextPal: String = themePalette) {
+            fun persist(
+                nextDark: Boolean = isDark,
+                nextMat: ThemeMaterial = themeMaterial,
+                nextPal: String = themePalette,
+                nextParticles: Int = particleCount,
+            ) {
                 isDark = nextDark
                 themeMaterial = nextMat
                 themePalette = nextPal
-                QuickTransferThemes.save(this@MainActivity, nextDark, nextMat, nextPal)
+                particleCount = nextParticles
+                QuickTransferThemes.save(this@MainActivity, nextDark, nextMat, nextPal, nextParticles)
             }
 
             MaterialTheme(colorScheme = scheme) {
@@ -136,10 +147,12 @@ class MainActivity : ComponentActivity() {
                     isDark = isDark,
                     themeMaterial = themeMaterial,
                     themePalette = themePalette,
+                    particleCount = particleCount,
                     tokens = tokens,
                     onSetDark = { persist(nextDark = it) },
                     onSetMaterial = { persist(nextMat = it) },
                     onSetPalette = { persist(nextPal = it) },
+                    onSetParticleCount = { persist(nextParticles = it) },
                 )
             }
         }
@@ -202,10 +215,12 @@ fun QuickTransferScreen(
     isDark: Boolean,
     themeMaterial: ThemeMaterial,
     themePalette: String,
+    particleCount: Int,
     tokens: PaletteTokens,
     onSetDark: (Boolean) -> Unit,
     onSetMaterial: (ThemeMaterial) -> Unit,
     onSetPalette: (String) -> Unit,
+    onSetParticleCount: (Int) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var engineReady by remember { mutableStateOf(false) }
@@ -214,6 +229,7 @@ fun QuickTransferScreen(
     var pendingSendPaths by remember { mutableStateOf<List<String>>(emptyList()) }
     var confirmUnpairPeer by remember { mutableStateOf<PeerItem?>(null) }
     var showTransfers by remember { mutableStateOf(false) }
+    var showOnboarding by remember { mutableStateOf(false) }
     var transferJobs by remember { mutableStateOf<List<TransferJobItem>>(emptyList()) }
     val prefs = remember { activity.getSharedPreferences("quicktransfer_prefs", Context.MODE_PRIVATE) }
     var conflictPolicy by remember {
@@ -248,16 +264,21 @@ fun QuickTransferScreen(
         )
     }
     val (appVersionCode, appVersionName) = remember { UpdateChecker.currentVersion(activity) }
-    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var availableUpdate by remember { mutableStateOf(UpdateChecker.loadPending(activity)) }
     var updateStatus by remember { mutableStateOf("v$appVersionName (build $appVersionCode)") }
     var isCheckingUpdate by remember { mutableStateOf(false) }
-    var isDownloadingUpdate by remember { mutableStateOf(false) }
-    var updateDownloadProgress by remember { mutableFloatStateOf(0f) }
+    val downloadState by UpdateDownloadManager.state.collectAsState()
     var localIps by remember { mutableStateOf<List<String>>(emptyList()) }
 
     DisposableEffect(activity) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                UpdateDownloadManager.hydrate(activity)
+                val readyNow = UpdateDownloadManager.state.value
+                if (readyNow is UpdateDownloadState.Ready) {
+                    availableUpdate = readyNow.info
+                    updateStatus = "Downloaded & verified — ready to install v${readyNow.info.versionName}!"
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     hasAllFilesAccess = Environment.isExternalStorageManager()
                 }
@@ -525,43 +546,36 @@ fun QuickTransferScreen(
 
     fun sendPathsToPeer(targetPeer: PeerItem, paths: List<String>) {
         if (paths.isEmpty()) return
-        scope.launch {
-            Toast.makeText(activity, "Sending ${paths.size} item(s) to ${targetPeer.displayName}…", Toast.LENGTH_SHORT).show()
-            var okCount = 0
-            for (fp in paths) {
-                val res = QuickTransferBridge.sendFile(targetPeer.deviceId, fp)
-                if (runCatching { JSONObject(res).optBoolean("ok") }.getOrDefault(false)) {
-                    okCount++
-                }
-            }
-            val msg = if (okCount == paths.size) "Sent $okCount item(s)!" else "Sent $okCount of ${paths.size} item(s)"
-            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
-            setStatus(msg, error = okCount < paths.size)
-            selectedPeer = targetPeer
+        selectedPeer = targetPeer
+        setStatus("Sending ${paths.size} item(s) to ${targetPeer.displayName} in background…")
+        BackgroundTransferManager.sendPaths(
+            context = activity,
+            peerId = targetPeer.deviceId,
+            peerName = targetPeer.displayName,
+            paths = paths,
+        ) { okCount, total ->
+            setStatus(
+                if (okCount == total) "Sent $okCount item(s)!" else "Sent $okCount of $total item(s)",
+                error = okCount < total,
+            )
             refreshMessages(targetPeer.deviceId)
         }
     }
 
     fun sendUrisToPeer(targetPeer: PeerItem, uris: List<Uri>) {
         if (uris.isEmpty()) return
-        scope.launch {
-            setStatus("Sending ${uris.size} file(s) to ${targetPeer.displayName}…")
-            var okCount = 0
-            for (u in uris) {
-                val resolved = FileActions.resolveUriForSend(activity, u, hasAllFilesAccess) ?: continue
-                val (file, isTemp) = resolved
-                try {
-                    val res = QuickTransferBridge.sendFile(targetPeer.deviceId, file.absolutePath)
-                    if (runCatching { JSONObject(res).optBoolean("ok") }.getOrDefault(false)) {
-                        okCount++
-                    }
-                } finally {
-                    if (isTemp) file.delete()
-                }
-            }
-            val msg = if (okCount == uris.size) "Sent $okCount file(s)!" else "Sent $okCount of ${uris.size} file(s)"
-            setStatus(msg, error = okCount < uris.size)
-            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+        setStatus("Sending ${uris.size} file(s) to ${targetPeer.displayName} in background…")
+        BackgroundTransferManager.sendUris(
+            context = activity,
+            peerId = targetPeer.deviceId,
+            peerName = targetPeer.displayName,
+            uris = uris,
+            hasAllFilesAccess = hasAllFilesAccess,
+        ) { okCount, total ->
+            setStatus(
+                if (okCount == total) "Sent $okCount file(s)!" else "Sent $okCount of $total file(s)",
+                error = okCount < total,
+            )
             refreshMessages(targetPeer.deviceId)
         }
     }
@@ -573,6 +587,7 @@ fun QuickTransferScreen(
 
     // Boot engine
     LaunchedEffect(Unit) {
+        UpdateDownloadManager.hydrate(activity)
         val started = QuickTransferBridge.start(deviceName, vaultDir)
         runCatching {
             val obj = JSONObject(started)
@@ -587,6 +602,13 @@ fun QuickTransferScreen(
                 refreshLocalIps()
                 if (pendingSharedUris.isNotEmpty()) {
                     setStatus("Pick a device to send ${pendingSharedUris.size} shared file(s)")
+                }
+                if (!QuickTransferThemes.isOnboardingDone(activity)) {
+                    if (!hasAllFilesAccess || !hasNotifPerm || !batteryUnrestricted) {
+                        showOnboarding = true
+                    } else {
+                        QuickTransferThemes.setOnboardingDone(activity, true)
+                    }
                 }
             } else {
                 setStatus(obj.optString("error", "Could not start engine"), error = true)
@@ -652,17 +674,30 @@ fun QuickTransferScreen(
     // Silent update check once on startup (reads update.json from android-latest release)
     LaunchedEffect(engineReady) {
         if (!engineReady) return@LaunchedEffect
+        UpdateDownloadManager.hydrate(activity)
+        val curReady = UpdateDownloadManager.state.value
+        if (curReady is UpdateDownloadState.Ready) {
+            availableUpdate = curReady.info
+            updateStatus = "Downloaded & verified — ready to install v${curReady.info.versionName}!"
+        }
         delay(2500)
         when (val result = UpdateChecker.checkForUpdate(activity)) {
             is UpdateCheckResult.Available -> {
                 availableUpdate = result.info
-                updateStatus = "Update available: v${result.info.versionName}"
+                UpdateDownloadManager.hydrate(activity)
+                val ds = UpdateDownloadManager.state.value
+                updateStatus = if (ds is UpdateDownloadState.Ready && ds.info.versionCode == result.info.versionCode) {
+                    "Downloaded & verified — ready to install v${result.info.versionName}!"
+                } else {
+                    "Update available: v${result.info.versionName}"
+                }
             }
             is UpdateCheckResult.UpToDate -> {
+                availableUpdate = null
                 updateStatus = "Up to date (v${result.currentVersionName})"
             }
             is UpdateCheckResult.Failed -> {
-                // Keep quiet on startup if offline
+                // Keep quiet on startup if offline (and preserve any downloaded Ready APK!)
             }
         }
     }
@@ -711,7 +746,9 @@ fun QuickTransferScreen(
                         } else {
                             "Ready to send & receive on Wi-Fi"
                         }
-                        if (notifText != lastNotifText) {
+                        val dlNow = UpdateDownloadManager.state.value
+                        val dlOwnsNotif = dlNow is UpdateDownloadState.Downloading || dlNow is UpdateDownloadState.Ready
+                        if (!dlOwnsNotif && notifText != lastNotifText) {
                             lastNotifText = notifText
                             QuickTransferService.updateStatus(activity, notifText)
                         }
@@ -770,7 +807,10 @@ fun QuickTransferScreen(
                     refreshPendingPairs()
                 }
             },
-            title = { Text("Connect with ${incoming.displayName}?") },
+            containerColor = tokens.contentBg,
+            titleContentColor = tokens.text,
+            textContentColor = tokens.text,
+            title = { Text("Connect with ${incoming.displayName}?", color = tokens.text) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${incoming.platform} · ${incoming.remoteIp.ifBlank { "Same Wi-Fi" }}")
@@ -820,7 +860,10 @@ fun QuickTransferScreen(
     if (waiting != null) {
         AlertDialog(
             onDismissRequest = { outgoingPair = null },
-            title = { Text("Waiting for ${waiting.peerName}…") },
+            containerColor = tokens.contentBg,
+            titleContentColor = tokens.text,
+            textContentColor = tokens.text,
+            title = { Text("Waiting for ${waiting.peerName}…", color = tokens.text) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Tap Accept on ${waiting.peerName} and confirm this matching code:")
@@ -850,7 +893,10 @@ fun QuickTransferScreen(
     if (unpairTarget != null) {
         AlertDialog(
             onDismissRequest = { confirmUnpairPeer = null },
-            title = { Text("Unpair ${unpairTarget.displayName}?") },
+            containerColor = tokens.contentBg,
+            titleContentColor = tokens.text,
+            textContentColor = tokens.text,
+            title = { Text("Unpair ${unpairTarget.displayName}?", color = tokens.text) },
             text = { Text("This removes the trusted certificate and pairing token. You will need to pair again to send files.") },
             confirmButton = {
                 Button(
@@ -879,7 +925,10 @@ fun QuickTransferScreen(
         AlertDialog(
             onDismissRequest = { pendingSendPaths = emptyList() },
             shape = RoundedCornerShape(24.dp),
-            title = { Text("Send ${pendingSendPaths.size} item(s) to…", fontWeight = FontWeight.Bold) },
+            containerColor = tokens.contentBg,
+            titleContentColor = tokens.text,
+            textContentColor = tokens.text,
+            title = { Text("Send ${pendingSendPaths.size} item(s) to…", fontWeight = FontWeight.Bold, color = tokens.text) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     peers.forEach { p ->
@@ -887,6 +936,7 @@ fun QuickTransferScreen(
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = tokens.windowBg.copy(alpha = 0.55f),
+                            contentColor = tokens.text,
                             border = BorderStroke(1.dp, cardBorderColor),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -941,6 +991,44 @@ fun QuickTransferScreen(
         )
     }
 
+    // First-run Permissions Onboarding Wizard
+    if (showOnboarding) {
+        PermissionsOnboardingDialog(
+            tokens = tokens,
+            borderColor = cardBorderColor,
+            hasAllFilesAccess = hasAllFilesAccess,
+            hasNotifPerm = hasNotifPerm,
+            batteryUnrestricted = batteryUnrestricted,
+            onRequestAllFiles = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching {
+                        val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                            data = Uri.parse("package:${activity.packageName}")
+                        }
+                        activity.startActivity(intent)
+                    }
+                }
+            },
+            onRequestNotif = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+            onRequestBattery = {
+                runCatching {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:${activity.packageName}")
+                    }
+                    activity.startActivity(intent)
+                }
+            },
+            onDone = {
+                showOnboarding = false
+                QuickTransferThemes.setOnboardingDone(activity, true)
+            },
+        )
+    }
+
     // Hardware / gesture Back support for Chat and secondary tabs (FilesTab owns its own BackHandler)
     BackHandler(enabled = selectedPeer != null || tab == 2 || tab == 3) {
         if (selectedPeer != null) {
@@ -952,16 +1040,27 @@ fun QuickTransferScreen(
         }
     }
 
+    CompositionLocalProvider(LocalContentColor provides tokens.text) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(bgBrush)
-            .statusBarsPadding()
-            .imePadding(),
+            .background(bgBrush),
     ) {
+        if (themeMaterial == ThemeMaterial.LIVE_RAYS) {
+            ParticleRaysBackdrop(
+                bgColor = tokens.windowBg,
+                rayColor = tokens.accent,
+                dustColor = tokens.nebulaA.copy(alpha = 1f),
+                isLightMode = !isDark,
+                particleCount = particleCount,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .statusBarsPadding()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .then(if (selectedPeer != null) Modifier.navigationBarsPadding() else Modifier),
         ) {
@@ -1229,6 +1328,7 @@ fun QuickTransferScreen(
                         placeholder = { Text("Message…") },
                         singleLine = true,
                         shape = RoundedCornerShape(999.dp),
+                        colors = qtTextFieldColors(tokens),
                         modifier = Modifier.weight(1f),
                     )
                     Button(
@@ -1246,42 +1346,85 @@ fun QuickTransferScreen(
                     ) { Text("Send") }
                 }
             } else {
-                // Inline status / error banner visible on ALL tabs (especially Connect!)
-                val updBanner = availableUpdate
+                // Persistent Update Banner (reflects background Download / Ready-to-Install / Retry)
+                val dlNow = downloadState
+                val updBanner = when (dlNow) {
+                    is UpdateDownloadState.Ready -> dlNow.info
+                    is UpdateDownloadState.Downloading -> dlNow.info
+                    is UpdateDownloadState.Failed -> dlNow.info
+                    UpdateDownloadState.Idle -> availableUpdate
+                }
                 if (updBanner != null && tab != 3) {
+                    val isReady = dlNow is UpdateDownloadState.Ready && dlNow.info.versionCode == updBanner.versionCode
+                    val isDl = dlNow is UpdateDownloadState.Downloading && dlNow.info.versionCode == updBanner.versionCode
+                    val dlFrac = if (dlNow is UpdateDownloadState.Downloading) dlNow.progress else 0f
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = tokens.accent.copy(alpha = 0.16f),
+                        contentColor = tokens.text,
                         border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Update available: v${updBanner.versionName}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                if (updBanner.notes.isNotBlank()) {
-                                    Text(updBanner.notes, style = MaterialTheme.typography.bodySmall, color = tokens.muted, maxLines = 1)
+                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        when {
+                                            isReady -> "Ready to install v${updBanner.versionName}"
+                                            isDl -> "Downloading v${updBanner.versionName} (${(dlFrac * 100).toInt()}%)"
+                                            else -> "Update available: v${updBanner.versionName}"
+                                        },
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        color = tokens.text,
+                                    )
+                                    Text(
+                                        when {
+                                            isReady -> "Downloaded & verified — tap Install anytime"
+                                            isDl -> "Runs safely in background even if minimized"
+                                            dlNow is UpdateDownloadState.Failed -> dlNow.message
+                                            else -> updBanner.notes.ifBlank { "Tap to download in background" }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.muted,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Button(
+                                    shape = RoundedCornerShape(999.dp),
+                                    enabled = !isDl,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                    onClick = {
+                                        if (dlNow is UpdateDownloadState.Ready && dlNow.info.versionCode == updBanner.versionCode) {
+                                            UpdateChecker.launchInstaller(activity, dlNow.info, dlNow.apkFile)
+                                                .onSuccess { setStatus(it) }
+                                                .onFailure { setStatus(it.message ?: "Could not open installer", error = true) }
+                                        } else {
+                                            UpdateDownloadManager.startOrResume(activity, updBanner, autoOpenInstaller = true)
+                                        }
+                                    },
+                                ) {
+                                    Text(
+                                        when {
+                                            isReady -> "Install"
+                                            isDl -> "${(dlFrac * 100).toInt()}%"
+                                            dlNow is UpdateDownloadState.Failed -> "Resume"
+                                            else -> "Update"
+                                        },
+                                    )
                                 }
                             }
-                            Button(
-                                enabled = !isDownloadingUpdate,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                onClick = {
-                                    scope.launch {
-                                        isDownloadingUpdate = true
-                                        updateDownloadProgress = 0f
-                                        val res = UpdateChecker.downloadAndInstall(activity, updBanner) { frac ->
-                                            updateDownloadProgress = frac
-                                        }
-                                        isDownloadingUpdate = false
-                                        res.onSuccess { setStatus(it) }
-                                            .onFailure { setStatus(it.message ?: "Update failed", error = true) }
-                                    }
-                                },
-                            ) { Text(if (isDownloadingUpdate) "${(updateDownloadProgress * 100).toInt()}%" else "Update") }
+                            if (isDl) {
+                                LinearProgressIndicator(
+                                    progress = { dlFrac },
+                                    color = tokens.accent,
+                                    trackColor = cardBorderColor,
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+                                )
+                            }
                         }
                     }
                 }
@@ -1290,6 +1433,7 @@ fun QuickTransferScreen(
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = if (isErrorBanner) Color(0x33F87171) else MaterialTheme.colorScheme.surface,
+                        contentColor = if (isErrorBanner) Color(0xFFFCA5A5) else tokens.text,
                         border = BorderStroke(
                             1.dp,
                             if (isErrorBanner) Color(0xAAF87171) else cardBorderColor,
@@ -1332,6 +1476,7 @@ fun QuickTransferScreen(
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
                                 color = tokens.accent.copy(alpha = 0.16f),
+                                contentColor = tokens.text,
                                 border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.55f)),
                                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
                             ) {
@@ -1605,10 +1750,13 @@ fun QuickTransferScreen(
                                             value = uriInput,
                                             onValueChange = { uriInput = it },
                                             label = { Text("Paste quicktransfer:// link") },
+                                            colors = qtTextFieldColors(tokens),
+                                            shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth(),
                                             singleLine = true,
                                         )
                                         OutlinedButton(
+                                            shape = RoundedCornerShape(999.dp),
                                             onClick = { pairWithUri(uriInput) },
                                             modifier = Modifier.fillMaxWidth(),
                                         ) { Text("Connect via Link") }
@@ -1619,6 +1767,8 @@ fun QuickTransferScreen(
                                             value = addrInput,
                                             onValueChange = { addrInput = it },
                                             label = { Text("PC IP:PORT (e.g. 10.222.239.60:53318)") },
+                                            colors = qtTextFieldColors(tokens),
+                                            shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth(),
                                             singleLine = true,
                                         )
@@ -1626,6 +1776,8 @@ fun QuickTransferScreen(
                                             value = pinInput,
                                             onValueChange = { pinInput = it },
                                             label = { Text("6-digit code shown on PC") },
+                                            colors = qtTextFieldColors(tokens),
+                                            shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier.fillMaxWidth(),
                                             singleLine = true,
                                         )
@@ -1695,18 +1847,43 @@ fun QuickTransferScreen(
                                     }
 
                                     Text("Background Material", style = MaterialTheme.typography.labelMedium, color = tokens.muted)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                        ThemeMaterial.entries.forEach { mat ->
-                                            val selected = themeMaterial == mat
-                                            Surface(
-                                                shape = RoundedCornerShape(18.dp),
-                                                color = if (selected) tokens.accent.copy(alpha = 0.18f) else tokens.windowBg.copy(alpha = 0.55f),
-                                                border = BorderStroke(1.dp, if (selected) tokens.accent else cardBorderColor),
-                                                modifier = Modifier.weight(1f).clickable { onSetMaterial(mat) },
-                                            ) {
-                                                Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
-                                                    Text(mat.label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                                    Text(mat.hint, style = MaterialTheme.typography.labelSmall, color = tokens.muted, maxLines = 1)
+                                    ThemeMaterial.entries.chunked(2).forEach { matRow ->
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            matRow.forEach { mat ->
+                                                val selected = themeMaterial == mat
+                                                Surface(
+                                                    shape = RoundedCornerShape(18.dp),
+                                                    color = if (selected) tokens.accent.copy(alpha = 0.18f) else tokens.windowBg.copy(alpha = 0.55f),
+                                                    border = BorderStroke(1.dp, if (selected) tokens.accent else cardBorderColor),
+                                                    modifier = Modifier.weight(1f).clickable { onSetMaterial(mat) },
+                                                ) {
+                                                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                                        Text(mat.label, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                                        Text(mat.hint, style = MaterialTheme.typography.labelSmall, color = tokens.muted, maxLines = 1)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (themeMaterial == ThemeMaterial.LIVE_RAYS) {
+                                        Text("Particle Density (OpenGL ES 3.00)", style = MaterialTheme.typography.labelMedium, color = tokens.muted)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            listOf(
+                                                2500 to "Eco 2.5k",
+                                                6000 to "Balanced 6k",
+                                                16500 to "Full 16.5k",
+                                            ).forEach { (cnt, lbl) ->
+                                                val active = particleCount == cnt
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = if (active) tokens.accent.copy(alpha = 0.2f) else tokens.windowBg.copy(alpha = 0.55f),
+                                                    border = BorderStroke(1.dp, if (active) tokens.accent else cardBorderColor),
+                                                    modifier = Modifier.weight(1f).clickable { onSetParticleCount(cnt) },
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                                        Text(lbl, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1872,13 +2049,33 @@ fun QuickTransferScreen(
 
                             Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    val dl = downloadState
+                                    val isDl = dl is UpdateDownloadState.Downloading
+                                    val upd = when (dl) {
+                                        is UpdateDownloadState.Ready -> dl.info
+                                        is UpdateDownloadState.Downloading -> dl.info
+                                        is UpdateDownloadState.Failed -> dl.info
+                                        UpdateDownloadState.Idle -> availableUpdate
+                                    }
+                                    val isReady = dl is UpdateDownloadState.Ready && upd != null && dl.info.versionCode == upd.versionCode
+                                    val dlProgress = if (dl is UpdateDownloadState.Downloading) dl.progress else 0f
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
-                                            Text("App Updates", fontWeight = FontWeight.SemiBold)
-                                            Text(updateStatus, style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+                                            Text("App Updates", fontWeight = FontWeight.SemiBold, color = tokens.text)
+                                            Text(
+                                                when {
+                                                    isReady -> "v${upd!!.versionName} downloaded & verified — ready to install!"
+                                                    isDl -> "Downloading v${upd!!.versionName}… ${(dlProgress * 100).toInt()}% (runs in background)"
+                                                    dl is UpdateDownloadState.Failed -> dl.message
+                                                    else -> updateStatus
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.muted,
+                                            )
                                         }
                                         OutlinedButton(
-                                            enabled = !isCheckingUpdate && !isDownloadingUpdate,
+                                            shape = RoundedCornerShape(999.dp),
+                                            enabled = !isCheckingUpdate && !isDl,
                                             onClick = {
                                                 scope.launch {
                                                     isCheckingUpdate = true
@@ -1886,10 +2083,17 @@ fun QuickTransferScreen(
                                                     when (val r = UpdateChecker.checkForUpdate(activity)) {
                                                         is UpdateCheckResult.Available -> {
                                                             availableUpdate = r.info
-                                                            updateStatus = "New version v${r.info.versionName} ready to install!"
+                                                            UpdateDownloadManager.hydrate(activity)
+                                                            val after = UpdateDownloadManager.state.value
+                                                            updateStatus = if (after is UpdateDownloadState.Ready && after.info.versionCode == r.info.versionCode) {
+                                                                "v${r.info.versionName} already downloaded — tap Install!"
+                                                            } else {
+                                                                "New version v${r.info.versionName} available!"
+                                                            }
                                                         }
                                                         is UpdateCheckResult.UpToDate -> {
                                                             availableUpdate = null
+                                                            UpdateDownloadManager.hydrate(activity)
                                                             updateStatus = "You're on the latest version (v${r.currentVersionName})."
                                                         }
                                                         is UpdateCheckResult.Failed -> {
@@ -1901,39 +2105,50 @@ fun QuickTransferScreen(
                                             },
                                         ) { Text(if (isCheckingUpdate) "Checking…" else "Check") }
                                     }
-                                    val upd = availableUpdate
                                     if (upd != null) {
                                         if (upd.notes.isNotBlank()) {
                                             Text(upd.notes, style = MaterialTheme.typography.bodySmall, color = tokens.muted)
                                         }
-                                        if (isDownloadingUpdate) {
+                                        if (isDl) {
                                             LinearProgressIndicator(
-                                                progress = { updateDownloadProgress },
+                                                progress = { dlProgress },
                                                 color = tokens.accent,
                                                 trackColor = cardBorderColor,
                                                 modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
                                             )
                                         }
-                                        Button(
-                                            enabled = !isDownloadingUpdate,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            onClick = {
-                                                scope.launch {
-                                                    isDownloadingUpdate = true
-                                                    updateDownloadProgress = 0f
-                                                    val res = UpdateChecker.downloadAndInstall(activity, upd) { frac ->
-                                                        updateDownloadProgress = frac
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Button(
+                                                shape = RoundedCornerShape(999.dp),
+                                                enabled = !isDl,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    if (dl is UpdateDownloadState.Ready && dl.info.versionCode == upd.versionCode) {
+                                                        UpdateChecker.launchInstaller(activity, dl.info, dl.apkFile)
+                                                            .onSuccess { setStatus(it) }
+                                                            .onFailure { setStatus(it.message ?: "Could not open installer", error = true) }
+                                                    } else {
+                                                        UpdateDownloadManager.startOrResume(activity, upd, autoOpenInstaller = true)
                                                     }
-                                                    isDownloadingUpdate = false
-                                                    res.onSuccess { updateStatus = it; setStatus(it) }
-                                                        .onFailure { updateStatus = it.message ?: "Update failed"; setStatus(updateStatus, error = true) }
-                                                }
-                                            },
-                                        ) {
-                                            Text(
-                                                if (isDownloadingUpdate) "Downloading… ${(updateDownloadProgress * 100).toInt()}%"
-                                                else "Download & Install v${upd.versionName}",
-                                            )
+                                                },
+                                            ) {
+                                                Text(
+                                                    when {
+                                                        isReady -> "Install v${upd.versionName}"
+                                                        isDl -> "Downloading… ${(dlProgress * 100).toInt()}%"
+                                                        dl is UpdateDownloadState.Failed -> "Resume Download v${upd.versionName}"
+                                                        else -> "Download & Install v${upd.versionName}"
+                                                    },
+                                                )
+                                            }
+                                            if (isReady) {
+                                                OutlinedButton(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    onClick = {
+                                                        UpdateDownloadManager.startOrResume(activity, upd, forceRedownload = true, autoOpenInstaller = true)
+                                                    },
+                                                ) { Text("Re-fetch", fontSize = 12.sp) }
+                                            }
                                         }
                                     }
                                 }
@@ -1946,12 +2161,20 @@ fun QuickTransferScreen(
                                             Text("Troubleshoot Connection", fontWeight = FontWeight.SemiBold)
                                             Text("Check Wi-Fi & port status if devices can't connect.", style = MaterialTheme.typography.bodySmall, color = tokens.muted)
                                         }
-                                        OutlinedButton(onClick = {
-                                            showTrouble = !showTrouble
-                                            if (showTrouble) {
-                                                scope.launch { troubleText = QuickTransferBridge.doctor() }
-                                            }
-                                        }) { Text(if (showTrouble) "Hide" else "Check") }
+                                        OutlinedButton(
+                                            shape = RoundedCornerShape(999.dp),
+                                            onClick = { showOnboarding = true },
+                                        ) { Text("Setup Guide", fontSize = 12.sp) }
+                                        Spacer(Modifier.width(6.dp))
+                                        OutlinedButton(
+                                            shape = RoundedCornerShape(999.dp),
+                                            onClick = {
+                                                showTrouble = !showTrouble
+                                                if (showTrouble) {
+                                                    scope.launch { troubleText = QuickTransferBridge.doctor() }
+                                                }
+                                            },
+                                        ) { Text(if (showTrouble) "Hide" else "Check", fontSize = 12.sp) }
                                     }
                                     if (showTrouble && troubleText.isNotEmpty()) {
                                         Text(troubleText.take(400), style = MaterialTheme.typography.bodySmall)
@@ -1984,5 +2207,6 @@ fun QuickTransferScreen(
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
+    }
     }
 }

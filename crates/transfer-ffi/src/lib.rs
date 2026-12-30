@@ -3,8 +3,6 @@
 //! All methods return JSON envelopes (`{"ok": true, "data": ...}` or `{"ok": false, "error": "..."}`)
 //! so Kotlin/Jetpack Compose can interact cleanly without fragile generated binding skew.
 
-mod fs_search;
-
 use jni::objects::{JClass, JString};
 use jni::sys::jstring;
 use jni::JNIEnv;
@@ -19,7 +17,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use transfer_core::{
     category_folder, fetch_peer_info, flush_queued_messages, pair_with_payload, pair_with_peer,
-    poll_pair_request, request_pair_with_peer, send_file, EngineConfig, EngineEvent,
+    poll_pair_request, request_pair_with_peer, search_files, send_file, EngineConfig, EngineEvent,
     QuickTransferEngine, SendOptions,
 };
 use transfer_discovery::{list_lan_ipv4_strings, parse_manual_addr};
@@ -1007,7 +1005,7 @@ pub extern "system" fn Java_app_quicktransfer_QuickTransferBridge_nativeSearchFi
             return json_err("Folder not found or inaccessible.");
         }
         let limit = (max_results.max(1) as usize).min(300);
-        let resp = fs_search::search_files(&root, &q, limit, &cat);
+        let resp = search_files(&root, &q, limit, &cat);
         json_ok(resp)
     })
 }

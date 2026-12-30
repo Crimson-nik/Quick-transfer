@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 
 /**
  * Foreground Service keeping Wi-Fi multicast, TLS 1.3 receiver, and chunked resumable
@@ -37,10 +38,11 @@ class QuickTransferService : Service() {
             return START_NOT_STICKY
         }
         val customText = intent?.getStringExtra(EXTRA_STATUS)
+        val progressPct = intent?.getIntExtra(EXTRA_PROGRESS, -1) ?: -1
         if (!customText.isNullOrBlank()) {
             val mgr = getSystemService(NotificationManager::class.java)
-            mgr?.notify(NOTIF_ID, buildNotification(customText))
-            // Refresh wake lock safely during active transfers
+            mgr?.notify(NOTIF_ID, buildNotification(customText, progressPct))
+            // Refresh wake lock safely during active transfers / downloads
             if (wakeLock?.isHeld == false) {
                 runCatching { wakeLock?.acquire(60 * 60 * 1000L) }
             }
@@ -98,7 +100,7 @@ class QuickTransferService : Service() {
         mgr.createNotificationChannel(ch)
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(text: String, progressPct: Int = -1): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -111,14 +113,18 @@ class QuickTransferService : Service() {
             Intent(this, QuickTransferService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("QuickTransfer")
             .setContentText(text)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(openIntent)
             .addAction(0, "Stop", stopIntent)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
-            .build()
+        if (progressPct in 0..100) {
+            builder.setProgress(100, progressPct, false)
+        }
+        return builder.build()
     }
 
     companion object {
@@ -126,13 +132,24 @@ class QuickTransferService : Service() {
         private const val NOTIF_ID = 53318
         private const val ACTION_STOP = "app.quicktransfer.STOP_SERVICE"
         private const val EXTRA_STATUS = "status_text"
+        private const val EXTRA_PROGRESS = "progress_pct"
 
-        fun updateStatus(context: Context, text: String) {
+        fun ensureRunning(context: Context) {
             runCatching {
-                val intent = Intent(context, QuickTransferService::class.java).apply {
+                ContextCompat.startForegroundService(
+                    context.applicationContext,
+                    Intent(context.applicationContext, QuickTransferService::class.java),
+                )
+            }
+        }
+
+        fun updateStatus(context: Context, text: String, progressPct: Int = -1) {
+            runCatching {
+                val intent = Intent(context.applicationContext, QuickTransferService::class.java).apply {
                     putExtra(EXTRA_STATUS, text)
+                    putExtra(EXTRA_PROGRESS, progressPct)
                 }
-                context.startService(intent)
+                context.applicationContext.startService(intent)
             }
         }
     }

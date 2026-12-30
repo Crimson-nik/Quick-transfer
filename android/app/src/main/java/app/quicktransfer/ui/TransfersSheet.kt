@@ -33,7 +33,10 @@ fun TransfersDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Transfers", fontWeight = FontWeight.Bold) },
+        containerColor = tokens.contentBg,
+        titleContentColor = tokens.text,
+        textContentColor = tokens.text,
+        title = { Text("Transfers", fontWeight = FontWeight.Bold, color = tokens.text) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 if (liveTransfers.isNotEmpty()) {
@@ -43,6 +46,7 @@ fun TransfersDialog(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = tokens.windowBg.copy(alpha = 0.6f),
+                            contentColor = tokens.text,
                             border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.5f)),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
@@ -83,6 +87,7 @@ fun TransfersDialog(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = tokens.windowBg.copy(alpha = 0.45f),
+                                contentColor = tokens.text,
                                 border = BorderStroke(1.dp, borderColor),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {

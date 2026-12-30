@@ -111,6 +111,7 @@ fun FilesTab(
     var volumes by remember { mutableStateOf<List<StorageVolumeInfo>>(emptyList()) }
     var shortcuts by remember { mutableStateOf(MediaQuery.detectShortcuts(vaultDir)) }
     var recentFiles by remember { mutableStateOf<List<FileEntryItem>>(emptyList()) }
+    var vaultSegments by remember { mutableStateOf<List<MeterSegmentItem>>(emptyList()) }
     var folderEntries by remember { mutableStateOf<List<FileEntryItem>>(emptyList()) }
     var categoryEntries by remember { mutableStateOf<List<FileEntryItem>>(emptyList()) }
 
@@ -128,6 +129,37 @@ fun FilesTab(
                 volumes = MediaQuery.detectStorageVolumes(activity)
                 shortcuts = MediaQuery.detectShortcuts(vaultDir)
                 recentFiles = MediaQuery.queryRecentFiles(activity, vaultDir, limit = 24)
+                val vRoot = File(vaultDir)
+                val cats = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val map = linkedMapOf(
+                        "Images" to 0L,
+                        "Videos" to 0L,
+                        "Documents" to 0L,
+                        "Audio" to 0L,
+                        "Other" to 0L,
+                    )
+                    if (vRoot.exists()) {
+                        vRoot.walkTopDown().maxDepth(3).filter { it.isFile && !it.name.startsWith(".") }.forEach { f ->
+                            val c = MediaQuery.classifyCategory(f.name, isDir = false)
+                            val bucket = when (c) {
+                                "Images" -> "Images"
+                                "Videos" -> "Videos"
+                                "Documents" -> "Documents"
+                                "Audio" -> "Audio"
+                                else -> "Other"
+                            }
+                            map[bucket] = (map[bucket] ?: 0L) + f.length()
+                        }
+                    }
+                    map
+                }
+                vaultSegments = listOf(
+                    MeterSegmentItem("Images", cats["Images"] ?: 0L, Color(0xFF3EC8AB)),
+                    MeterSegmentItem("Videos", cats["Videos"] ?: 0L, Color(0xFF688DFF)),
+                    MeterSegmentItem("Documents", cats["Documents"] ?: 0L, Color(0xFFFFB254)),
+                    MeterSegmentItem("Audio", cats["Audio"] ?: 0L, Color(0xFFFB7185)),
+                    MeterSegmentItem("Other", cats["Other"] ?: 0L, Color(0xFFC68FFF)),
+                )
             }
             is FilesRoute.Folder -> {
                 folderEntries = MediaQuery.listFolderEntries(r.dir)
@@ -260,7 +292,10 @@ fun FilesTab(
         AlertDialog(
             onDismissRequest = { showNewFolderDialog = false },
             shape = RoundedCornerShape(24.dp),
-            title = { Text("New Folder", fontWeight = FontWeight.Bold) },
+            containerColor = tokens.contentBg,
+            titleContentColor = tokens.text,
+            textContentColor = tokens.text,
+            title = { Text("New Folder", fontWeight = FontWeight.Bold, color = tokens.text) },
             text = {
                 OutlinedTextField(
                     value = newFolderName,
@@ -268,6 +303,7 @@ fun FilesTab(
                     label = { Text("Folder name") },
                     singleLine = true,
                     shape = RoundedCornerShape(999.dp),
+                    colors = qtTextFieldColors(tokens),
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -304,7 +340,10 @@ fun FilesTab(
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             shape = RoundedCornerShape(24.dp),
-            title = { Text("Rename", fontWeight = FontWeight.Bold) },
+            containerColor = tokens.contentBg,
+            titleContentColor = tokens.text,
+            textContentColor = tokens.text,
+            title = { Text("Rename", fontWeight = FontWeight.Bold, color = tokens.text) },
             text = {
                 OutlinedTextField(
                     value = renameInput,
@@ -312,6 +351,7 @@ fun FilesTab(
                     label = { Text("New name") },
                     singleLine = true,
                     shape = RoundedCornerShape(999.dp),
+                    colors = qtTextFieldColors(tokens),
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -351,7 +391,10 @@ fun FilesTab(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             shape = RoundedCornerShape(24.dp),
-            title = { Text("Delete '${del.name}'?", fontWeight = FontWeight.Bold) },
+            containerColor = tokens.contentBg,
+            titleContentColor = tokens.text,
+            textContentColor = tokens.text,
+            title = { Text("Delete '${del.name}'?", fontWeight = FontWeight.Bold, color = tokens.text) },
             text = {
                 Text(
                     if (del.isDir) "This permanently deletes the folder and everything inside it."
@@ -381,6 +424,7 @@ fun FilesTab(
         )
     }
 
+    CompositionLocalProvider(LocalContentColor provides tokens.text) {
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Top Header
@@ -393,6 +437,7 @@ fun FilesTab(
                     Surface(
                         shape = CircleShape,
                         color = tokens.contentBg.copy(alpha = 0.72f),
+                        contentColor = tokens.text,
                         border = glassBorder,
                         modifier = Modifier.size(38.dp).clip(CircleShape).clickable { navigateUpOrHome() },
                     ) {
@@ -428,6 +473,7 @@ fun FilesTab(
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = tokens.contentBg.copy(alpha = 0.72f),
+                        contentColor = tokens.text,
                         border = glassBorder,
                         modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
                             newFolderName = ""
@@ -447,6 +493,7 @@ fun FilesTab(
                 Surface(
                     shape = CircleShape,
                     color = tokens.contentBg.copy(alpha = 0.72f),
+                    contentColor = tokens.text,
                     border = glassBorder,
                     modifier = Modifier.size(38.dp).clip(CircleShape).clickable { refreshTick++ },
                 ) {
@@ -461,6 +508,7 @@ fun FilesTab(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = tokens.contentBg.copy(alpha = 0.8f),
+                    contentColor = tokens.text,
                     border = BorderStroke(
                         1.dp,
                         if (searchQuery.isNotBlank() || searchCategory != "all") tokens.accent.copy(alpha = 0.7f) else borderColor,
@@ -621,6 +669,7 @@ fun FilesTab(
                                             Surface(
                                                 shape = RoundedCornerShape(20.dp),
                                                 color = tokens.contentBg.copy(alpha = 0.72f),
+                                                contentColor = tokens.text,
                                                 border = glassBorder,
                                                 modifier = Modifier
                                                     .weight(1f)
@@ -674,6 +723,7 @@ fun FilesTab(
                                                 Surface(
                                                     shape = RoundedCornerShape(20.dp),
                                                     color = tokens.contentBg.copy(alpha = 0.68f),
+                                                    contentColor = tokens.text,
                                                     border = glassBorder,
                                                     modifier = Modifier
                                                         .weight(1f)
@@ -714,6 +764,7 @@ fun FilesTab(
                                     Surface(
                                         shape = RoundedCornerShape(22.dp),
                                         color = tokens.contentBg.copy(alpha = 0.78f),
+                                        contentColor = tokens.text,
                                         border = glassBorder,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -758,6 +809,7 @@ fun FilesTab(
                                 Surface(
                                     shape = RoundedCornerShape(20.dp),
                                     color = tokens.contentBg.copy(alpha = 0.68f),
+                                    contentColor = tokens.text,
                                     border = glassBorder,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -785,6 +837,15 @@ fun FilesTab(
                                         Icon(Icons.Default.ChevronRight, contentDescription = null, tint = tokens.muted)
                                     }
                                 }
+                                val totalVault = vaultSegments.sumOf { it.bytes }
+                                AndroidContextMeter(
+                                    title = "Vault Storage Dial",
+                                    limitBytes = maxOf(totalVault * 2L, 64L * 1024L * 1024L),
+                                    items = vaultSegments,
+                                    tokens = tokens,
+                                    borderColor = borderColor,
+                                    defaultOpen = false,
+                                )
                             }
                         }
                     }
@@ -950,6 +1011,7 @@ fun FilesTab(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -1005,6 +1067,7 @@ private fun RecentFileCard(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = if (selected) tokens.accent.copy(alpha = 0.16f) else tokens.contentBg.copy(alpha = 0.72f),
+        contentColor = tokens.text,
         border = if (selected) BorderStroke(1.5.dp, tokens.accent) else border,
         modifier = Modifier
             .width(122.dp)
@@ -1088,6 +1151,7 @@ private fun FileRowCard(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = if (selected) tokens.accent.copy(alpha = 0.16f) else tokens.contentBg.copy(alpha = 0.72f),
+        contentColor = tokens.text,
         border = if (selected) BorderStroke(1.2.dp, tokens.accent) else border,
         modifier = Modifier
             .fillMaxWidth()
