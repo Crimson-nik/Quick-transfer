@@ -253,11 +253,11 @@ fn check_firewall_blocking() -> FirewallStatus {
             .unwrap_or_else(|| "Any".to_owned());
 
         let detail = if rules_ok {
-            format!("Connected — QuickTransfer App, TCP {DEFAULT_PORT}, UDP 53317, mDNS 5353 allowed ({profile} network).")
+            format!("Ready for incoming transfers on your {profile} network.")
         } else if profile.eq_ignore_ascii_case("Public") {
-            "Windows Firewall blocks incoming phone connections on Public / Hotspot Wi-Fi.".to_owned()
+            "Windows Firewall is blocking incoming connections on this Wi-Fi or hotspot.".to_owned()
         } else {
-            format!("Add firewall rules so phones can reach port {DEFAULT_PORT} ({profile} network).")
+            format!("Allow QuickTransfer through Windows Firewall so nearby devices can connect on your {profile} network.")
         };
 
         FirewallStatus {

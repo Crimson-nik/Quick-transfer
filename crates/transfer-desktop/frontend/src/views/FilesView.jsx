@@ -141,7 +141,7 @@ export default function FilesView({
       <div className="page-header">
         <div>
           <h1 className="page-title">File Manager</h1>
-          <p className="page-subtitle">Browse every drive &amp; sorted Vault folder — organize or beam files directly.</p>
+          <p className="page-subtitle">Browse your drives and received files.</p>
         </div>
         <button className="btn" onClick={onRefresh}>
           <RefreshCw size={14} /> Refresh
@@ -229,11 +229,11 @@ export default function FilesView({
                 ))
               )}
             </div>
-            <input className="input" style={{ width: 150, padding: '7px 12px' }} placeholder={deepSearch ? 'Deep search (Rust)…' : 'Filter…'} value={fileSearch} onChange={e => setFileSearch(e.target.value)} />
+            <input className="input" style={{ width: 150, padding: '7px 12px' }} placeholder={deepSearch ? 'Search subfolders…' : 'Filter…'} value={fileSearch} onChange={e => setFileSearch(e.target.value)} />
             <button
               type="button"
               className={`btn-ghost-sm${deepSearch ? ' active' : ''}`}
-              title="Toggle recursive Rust search across subfolders"
+              title="Search across subfolders too"
               onClick={() => setDeepSearch(v => !v)}
             >
               {deepSearch ? (deepBusy ? 'Searching…' : 'Deep') : 'Here'}
@@ -275,7 +275,7 @@ export default function FilesView({
 
           {usingDeep && deepMeta && (
             <div className="card-desc" style={{ padding: '0 4px', fontSize: 11.5 }}>
-              {deepMeta.count}{deepMeta.truncated ? '+' : ''} match(es) across subfolders · {deepMeta.elapsedMs} ms (Rust)
+              {deepMeta.count}{deepMeta.truncated ? '+' : ''} match(es) across subfolders · {deepMeta.elapsedMs} ms
             </div>
           )}
 

@@ -281,11 +281,8 @@ object UpdateChecker {
             }
             if (curCert.isNotBlank() && apkCert.isNotBlank() && !curCert.equals(apkCert, ignoreCase = true)) {
                 error(
-                    "Signing key mismatch — Android blocks in-place updates when the signing certificate changes.\n\n" +
-                        "Installed key: ${curCert.take(8)}…\n" +
-                        "Update v${info.versionName} key: ${apkCert.take(8)}…\n\n" +
-                        "This happens once when moving from a feature branch APK to main (or if GitHub Actions cache resets). " +
-                        "Uninstall QuickTransfer once and install v${info.versionName} cleanly — future main builds will update in-place.",
+                    "This update uses a different app signature than the copy currently installed, so Android can't update it in place.\n\n" +
+                        "Uninstall QuickTransfer once, then install v${info.versionName} cleanly. Future updates will install normally without uninstalling.",
                 )
             }
         }

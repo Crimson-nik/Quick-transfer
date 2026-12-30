@@ -87,7 +87,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
-// RustyFiles-inspired theme tokens live in ThemeSystem.kt
+// Theme tokens live in ThemeSystem.kt
 
 class MainActivity : ComponentActivity() {
     private val deepLinkState = mutableStateOf<String?>(null)
@@ -278,7 +278,6 @@ fun QuickTransferScreen(
         )
     }
     val (appVersionCode, appVersionName) = remember { UpdateChecker.currentVersion(activity) }
-    val appCertSha256 = remember { UpdateChecker.signingCertSha256(activity) }
     var installErrorDialog by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf(UpdateChecker.loadPending(activity)) }
     var updateStatus by remember { mutableStateOf("v$appVersionName (build $appVersionCode)") }
@@ -1792,7 +1791,7 @@ fun QuickTransferScreen(
                                                         when {
                                                             newCount > 0 -> "Found $newCount new live device(s) on your network!"
                                                             fresh.isNotEmpty() -> "All ${fresh.size} live device(s) are already in your Devices tab."
-                                                            else -> "No live devices found right now. Open QuickTransfer on PC and check Firewall."
+                                                            else -> "No devices found right now. Make sure both devices are on the same Wi-Fi or hotspot."
                                                         },
                                                     )
                                                 }
@@ -1809,9 +1808,9 @@ fun QuickTransferScreen(
                                     if (newDiscovered.isEmpty()) {
                                         Text(
                                             if (discovered.isNotEmpty()) {
-                                                "All live nearby devices are already in your Devices tab."
+                                                "All nearby devices are already in your Devices tab."
                                             } else {
-                                                "Looking for QuickTransfer devices nearby…\nTip: if PC is on your hotspot, click 'Allow Firewall' on PC Connect screen."
+                                                "Looking for QuickTransfer devices nearby…\nKeep both devices on the same Wi-Fi or hotspot."
                                             },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
@@ -1852,7 +1851,11 @@ fun QuickTransferScreen(
                                                     Spacer(Modifier.width(10.dp))
                                                     Column(Modifier.weight(1f)) {
                                                         Text(d.displayName, fontWeight = FontWeight.SemiBold)
-                                                        Text("${d.platform} · ${d.ip}:${d.port} (${d.source})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                                                        Text(
+                                                            d.platform.replaceFirstChar { it.uppercase() },
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                                        )
                                                     }
                                                     Text("Connect", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                                 }
@@ -1872,12 +1875,16 @@ fun QuickTransferScreen(
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("This Phone", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        "$deviceName · ${(localIps.firstOrNull() ?: "Connect Wi-Fi")}:$listenPort",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        deviceName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                     )
-                                    Text("Fallback PIN: $qrPin", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
+                                    Text(
+                                        if (localIps.isNotEmpty()) "Visible to nearby devices · Pairing code: $qrPin"
+                                        else "Connect to Wi-Fi or hotspot to pair",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                    )
                                 }
                             }
 
@@ -1969,7 +1976,7 @@ fun QuickTransferScreen(
                         ) {
                             Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
 
-                            // RustyFiles-style Appearance Card (synced with PC)
+                            // Appearance Card (synced palettes across devices)
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surface,
@@ -2021,12 +2028,12 @@ fun QuickTransferScreen(
                                     }
 
                                     if (themeMaterial == ThemeMaterial.LIVE_RAYS) {
-                                        Text("Particle Density (OpenGL ES 3.00)", style = MaterialTheme.typography.labelMedium, color = tokens.muted)
+                                        Text("Effect Intensity", style = MaterialTheme.typography.labelMedium, color = tokens.muted)
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                             listOf(
-                                                2500 to "Eco 2.5k",
-                                                6000 to "Balanced 6k",
-                                                16500 to "Full 16.5k",
+                                                2500 to "Light",
+                                                6000 to "Balanced",
+                                                16500 to "Full",
                                             ).forEach { (cnt, lbl) ->
                                                 val active = particleCount == cnt
                                                 Surface(
@@ -2353,23 +2360,76 @@ fun QuickTransferScreen(
                                         ) { Text(if (showTrouble) "Hide" else "Check", fontSize = 12.sp) }
                                     }
                                     if (showTrouble && troubleText.isNotEmpty()) {
-                                        Text(troubleText.take(400), style = MaterialTheme.typography.bodySmall)
+                                        val parsedChecks = runCatching {
+                                            val root = JSONObject(troubleText)
+                                            val data = root.optJSONObject("data") ?: root
+                                            val arr = data.optJSONArray("checks") ?: JSONArray()
+                                            buildList {
+                                                for (i in 0 until arr.length()) {
+                                                    val item = arr.getJSONObject(i)
+                                                    val status = item.optString("status", "pass")
+                                                    val name = item.optString("name", "Check")
+                                                    val detail = item.optString("hint").ifBlank { item.optString("detail") }
+                                                    add(Triple(status, name, detail))
+                                                }
+                                            }
+                                        }.getOrDefault(emptyList())
+                                        if (parsedChecks.isEmpty()) {
+                                            Text(
+                                                "Everything looks ready. Make sure both devices are on the same Wi-Fi or hotspot.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = tokens.muted,
+                                            )
+                                        } else {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                parsedChecks.forEach { (status, name, detail) ->
+                                                    val badgeColor = when (status.lowercase(Locale.US)) {
+                                                        "pass" -> Color(0xFF14B87A)
+                                                        "warn" -> Color(0xFFF59E0B)
+                                                        else -> Color(0xFFEF4444)
+                                                    }
+                                                    val badgeLabel = when (status.lowercase(Locale.US)) {
+                                                        "pass" -> "OK"
+                                                        "warn" -> "Check"
+                                                        else -> "Issue"
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.Top,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    ) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = badgeColor.copy(alpha = 0.18f),
+                                                        ) {
+                                                            Text(
+                                                                badgeLabel,
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = badgeColor,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                            )
+                                                        }
+                                                        Column(Modifier.weight(1f)) {
+                                                            Text(name, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = tokens.text)
+                                                            if (detail.isNotBlank()) {
+                                                                Text(detail, style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
 
-                            // App Info Card (version, build, package, signing key)
+                            // Clean consumer App Info card
                             Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("App Info", fontWeight = FontWeight.SemiBold, color = tokens.text)
-                                    Text("Version: v$appVersionName (build $appVersionCode)", style = MaterialTheme.typography.bodySmall, color = tokens.muted)
-                                    Text("Package: ${activity.packageName}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = tokens.muted)
-                                    Text(
-                                        "Signing key: ${appCertSha256.take(8).ifBlank { "unknown" }} · Pure Rust TLS 1.3 (arm64-v8a)",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = tokens.muted,
-                                    )
+                                    Text("QuickTransfer v$appVersionName (build $appVersionCode)", style = MaterialTheme.typography.bodySmall, color = tokens.text)
+                                    Text("Private device-to-device file transfer over local Wi-Fi.", style = MaterialTheme.typography.bodySmall, color = tokens.muted)
                                 }
                             }
                         }

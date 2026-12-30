@@ -5,10 +5,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
 enum class ThemeMaterial(val id: String, val label: String, val hint: String) {
-    SOLID("solid", "Solid", "Crisp flat"),
+    SOLID("solid", "Solid", "Flat colors"),
     MICA("mica", "Mica", "Soft tint"),
-    FROSTED("frosted", "Frosted", "Glass nebula"),
-    LIVE_RAYS("rays", "Live Rays", "GLES 3.00");
+    FROSTED("frosted", "Frosted", "Blurred glass"),
+    LIVE_RAYS("rays", "Live Rays", "Animated rays");
 
     companion object {
         fun fromId(id: String?): ThemeMaterial =

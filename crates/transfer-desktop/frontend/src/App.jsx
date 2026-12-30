@@ -633,9 +633,6 @@ export default function App() {
           <img src="/logo.png" alt="QT" className="titlebar-logo" />
           <span>QuickTransfer</span>
           <span className={`status-dot${state.ready ? '' : ' error'}`} style={{ marginLeft: 4 }} />
-          <span style={{ opacity: 0.72, fontWeight: 500 }}>
-            {state.lan_ips?.[0] ? `${state.lan_ips[0]}:${state.port}` : `:${state.port}`}
-          </span>
         </div>
         <div className="titlebar-controls">
           <button className="titlebar-btn" title="Minimize" onClick={() => appWindow.current?.minimize()}><Minus size={14} /></button>
@@ -651,8 +648,8 @@ export default function App() {
             <span>QuickTransfer</span>
           </div>
           <AgentGate
-            title="Allow LAN & Hotspot access?"
-            description="Allow TCP 53318, UDP 53317, and mDNS 5353 in Windows Firewall so your phone can reach this PC on Wi-Fi or Hotspot. You can change this later in Settings."
+            title="Allow local network access?"
+            description="Let phones and PCs on your Wi-Fi or hotspot find this computer and send files directly. You can change this anytime in Settings."
             defaultScope="session"
             folderColor="#ffbf4a"
             showScope={false}
@@ -724,7 +721,7 @@ export default function App() {
                 <div className="brand-title">QuickTransfer</div>
                 <div className="brand-status">
                   <span className={`status-dot${state.ready ? '' : ' error'}`} />
-                  <span>{state.ready ? `Ready · :${state.port}` : 'Choose folder'}</span>
+                  <span>{state.ready ? 'Ready' : 'Choose folder'}</span>
                 </div>
               </div>
             </div>

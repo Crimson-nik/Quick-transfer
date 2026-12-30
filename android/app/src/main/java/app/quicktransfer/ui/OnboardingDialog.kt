@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
 import app.quicktransfer.PaletteTokens
 
 /**
- * First-run Android permission wizard inspired by AgentGate (tilting amber folder + clean action pills).
+ * First-run Android permission wizard with animated folder icon and clean action pills.
  */
 @Composable
 fun PermissionsOnboardingDialog(

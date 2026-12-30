@@ -460,7 +460,7 @@ fun FilesTab(
                     )
                     if (route is FilesRoute.Home) {
                         Text(
-                            if (hasAllFilesAccess) "Fast Rust search · WhatsApp & storage shortcuts"
+                            if (hasAllFilesAccess) "Recent files, shortcuts & storage"
                             else "Allow All Files Access in Settings for full browsing",
                             fontSize = 11.sp,
                             color = tokens.muted,
@@ -525,7 +525,7 @@ fun FilesTab(
                             if (searchQuery.isEmpty()) {
                                 Text(
                                     if (route is FilesRoute.Folder && !searchAllStorage) "Search in ${(route as FilesRoute.Folder).dir.name}…"
-                                    else "Search all files (Rust instant)…",
+                                    else "Search all files…",
                                     fontSize = 13.sp,
                                     color = tokens.muted,
                                     maxLines = 1,
@@ -590,7 +590,7 @@ fun FilesTab(
                     }
                 }
                 Text(
-                    "${searchResults.size}${if (searchTruncated) "+" else ""} match(es) · ${searchElapsedMs} ms (Rust)",
+                    "${searchResults.size}${if (searchTruncated) "+" else ""} match(es) · ${searchElapsedMs} ms",
                     fontSize = 11.sp,
                     color = tokens.muted,
                     modifier = Modifier.padding(horizontal = 4.dp),
@@ -637,7 +637,7 @@ fun FilesTab(
                                 .padding(bottom = 96.dp),
                             verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            // 1. Recent Files Strip (Samsung My Files style)
+                            // 1. Recent Files Strip
                             if (recentFiles.isNotEmpty()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     SectionHeader("Recent files", tokens)
@@ -860,29 +860,52 @@ fun FilesTab(
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(crumbScroll),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            PillChip(
-                                label = r.rootLabel,
-                                active = segments.isEmpty(),
-                                tokens = tokens,
-                                borderColor = borderColor,
-                                leadingIcon = Icons.Default.Home,
-                                onClick = { route = r.copy(dir = r.rootDir); selectedPaths = emptySet() },
-                            )
-                            var accum = r.rootDir
-                            segments.forEachIndexed { idx, seg ->
-                                val target = File(accum, seg)
-                                accum = target
-                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = tokens.muted, modifier = Modifier.size(16.dp))
+                            if (segments.isNotEmpty()) {
+                                val parentDir = r.dir.parentFile
+                                val parentLabel = if (segments.size == 1) r.rootLabel else segments[segments.lastIndex - 1]
+                                if (parentDir != null && parentDir.absolutePath.startsWith(r.rootDir.absolutePath)) {
+                                    PillChip(
+                                        label = "Up",
+                                        active = false,
+                                        tokens = tokens,
+                                        borderColor = tokens.accent.copy(alpha = 0.55f),
+                                        leadingIcon = Icons.Default.ArrowUpward,
+                                        onClick = {
+                                            route = r.copy(dir = parentDir)
+                                            selectedPaths = emptySet()
+                                        },
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.weight(1f).horizontalScroll(crumbScroll),
+                            ) {
                                 PillChip(
-                                    label = seg,
-                                    active = idx == segments.lastIndex,
+                                    label = r.rootLabel,
+                                    active = segments.isEmpty(),
                                     tokens = tokens,
                                     borderColor = borderColor,
-                                    onClick = { route = r.copy(dir = target); selectedPaths = emptySet() },
+                                    leadingIcon = Icons.Default.Home,
+                                    onClick = { route = r.copy(dir = r.rootDir); selectedPaths = emptySet() },
                                 )
+                                var accum = r.rootDir
+                                segments.forEachIndexed { idx, seg ->
+                                    val target = File(accum, seg)
+                                    accum = target
+                                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = tokens.muted, modifier = Modifier.size(16.dp))
+                                    PillChip(
+                                        label = seg,
+                                        active = idx == segments.lastIndex,
+                                        tokens = tokens,
+                                        borderColor = borderColor,
+                                        onClick = { route = r.copy(dir = target); selectedPaths = emptySet() },
+                                    )
+                                }
                             }
                         }
 

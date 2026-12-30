@@ -35,7 +35,7 @@ export default function ConnectView({
       <div className="page-header">
         <div>
           <h1 className="page-title">Connect Device</h1>
-          <p className="page-subtitle">1-tap pairing on the same Wi-Fi or hotspot — TLS 1.3 + matching safety code.</p>
+          <p className="page-subtitle">Pair once on the same Wi-Fi or hotspot — private and encrypted.</p>
         </div>
         <div className="row-wrap">
           <button className="btn" disabled={isScanning} onClick={onScanNetwork}>
@@ -60,18 +60,19 @@ export default function ConnectView({
             {isScanning
               ? 'Refreshing nearby devices on Wi-Fi & hotspot…'
               : (discovered || []).length > 0
-                ? 'All live nearby devices are already in your Paired Devices list.'
-                : <>Listening on Wi-Fi &amp; hotspot… Click <strong>Scan Network</strong> if multicast is blocked.</>}
+                ? 'All nearby devices are already in your Paired Devices list.'
+                : <>Looking for nearby devices… Click <strong>Scan Network</strong> to refresh.</>}
           </div>
         ) : (
           newDiscovered.map(d => {
             const Icon = d.platform === 'android' ? Smartphone : Laptop;
+            const platformLabel = d.platform ? d.platform[0].toUpperCase() + d.platform.slice(1) : 'Device';
             return (
               <div key={d.device_id} className="nearby-row">
                 <div className="peer-avatar"><Icon size={17} /></div>
                 <div className="peer-meta">
                   <div className="peer-name">{d.display_name}</div>
-                  <div className="peer-sub mono">{d.platform} · {d.ip}:{d.port} ({d.source})</div>
+                  <div className="peer-sub">{platformLabel}</div>
                 </div>
                 <button className="btn btn-primary" onClick={() => onRequestPair(d)}>Connect</button>
               </div>
@@ -90,8 +91,8 @@ export default function ConnectView({
             <div className="empty-hint">Starting engine…</div>
           )}
           <div className="pin-display">{qr.pin}</div>
-          <div className="card-desc mono">
-            {(state.lan_ips?.length ? state.lan_ips.join(' · ') : 'Connect Wi-Fi')} · :{state.port}
+          <div className="card-desc">
+            {state.lan_ips?.length ? 'Ready to pair on your local Wi-Fi or hotspot' : 'Connect both devices to the same Wi-Fi'}
           </div>
           <button className="btn btn-ink" onClick={() => onCopyText(qr.uri, 'Connect link copied!')}>
             <Link2 size={15} /> Copy Connect Link

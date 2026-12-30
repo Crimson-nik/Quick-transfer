@@ -2,7 +2,6 @@ import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Copy,
   FolderOpen,
   Moon,
   RefreshCw,
@@ -16,7 +15,7 @@ import {
   THEME_PALETTES,
   resolvePaletteTokens,
 } from '../themePresets.js';
-import { formatBytes, shortFp } from '../utils/format.js';
+import { formatBytes } from '../utils/format.js';
 
 export default function SettingsView({
   state,
@@ -68,7 +67,7 @@ export default function SettingsView({
         <div>
           <h1 className="page-title">Settings</h1>
           <p className="page-subtitle">
-            QuickTransfer Desktop v{state.app_version || '0.1.0'} · Theme, storage Vault, conflict handling, firewall, and diagnostics.
+            QuickTransfer Desktop v{state.app_version || '0.1.0'}
           </p>
         </div>
       </div>
@@ -77,7 +76,7 @@ export default function SettingsView({
         <div className="action-tile-row" style={{ flexWrap: 'wrap' }}>
           <div>
             <h3 className="card-title">Appearance &amp; Theme</h3>
-            <p className="card-desc">RustyFiles-style solid, mica, frosted glass, or opt-in live WebGL2 rays. Custom <span className="mono">theme.toml</span> folders supported.</p>
+            <p className="card-desc">Choose a color palette and background style, or add your own custom theme folder.</p>
           </div>
           <div className="segmented" role="group" aria-label="Color mode">
             <button type="button" className={`seg-btn${!isLight ? ' active' : ''}`} onClick={() => onUpdateThemePrefs({ theme: 'dark' })}>
@@ -107,8 +106,8 @@ export default function SettingsView({
         {themeMaterial === 'rays' && (
           <div className="action-tile-row" style={{ flexWrap: 'wrap' }}>
             <div>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>Particle Density</div>
-              <div className="card-desc">Lower values reduce integrated GPU load while keeping volumetric rays.</div>
+              <div style={{ fontSize: 13, fontWeight: 600 }}>Effect Intensity</div>
+              <div className="card-desc">Adjust the density of drifting light particles.</div>
             </div>
             <div className="segmented">
               {PARTICLE_PRESETS.map(p => (
@@ -153,7 +152,7 @@ export default function SettingsView({
                   </span>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 600, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis' }}>{ct.name}</div>
-                    <div className="card-desc" style={{ fontSize: 10.5 }}>Custom TOML</div>
+                    <div className="card-desc" style={{ fontSize: 10.5 }}>Custom</div>
                   </div>
                 </button>
               );
@@ -238,7 +237,7 @@ export default function SettingsView({
         <div style={{ minWidth: 0, flex: 1 }}>
           <h3 className="card-title">App Updates</h3>
           <p className="card-desc">
-            {desktopUpdate?.message || `QuickTransfer Desktop v${state.app_version || '0.1.0'} · fetches installers from desktop-latest release.`}
+            {desktopUpdate?.message || `QuickTransfer v${state.app_version || '0.1.0'} is installed.`}
           </p>
           {isDownloadingUpdate && (
             <div className="transfer-bar" style={{ marginTop: 8 }}>
@@ -264,15 +263,15 @@ export default function SettingsView({
 
       <div className="glass-card setting-card">
         <div>
-          <h3 className="card-title">Memory &amp; Config</h3>
+          <h3 className="card-title">Storage &amp; Data</h3>
           <p className="card-desc">
-            Lazy-loaded WebGL2 + low-RAM WebView2 flags active · {cachedPreviewCount || 0} photo preview(s) cached in memory.
+            {cachedPreviewCount || 0} photo preview(s) currently cached.
           </p>
         </div>
         <div className="row-wrap">
-          <button className="btn" onClick={onTrimCache}>Trim Cache</button>
+          <button className="btn" onClick={onTrimCache}>Clear Previews</button>
           <button className="btn" onClick={() => invoke('open_config_folder').catch(() => {})}>
-            <FolderOpen size={14} /> Config Folder
+            <FolderOpen size={14} /> App Data Folder
           </button>
         </div>
       </div>
@@ -307,25 +306,19 @@ export default function SettingsView({
         <div className="action-tile-row">
           <div>
             <h3 className="card-title">Troubleshoot Connection</h3>
-            <p className="card-desc">Check ports, multicast, Vault write access, and certificate fingerprint.</p>
+            <p className="card-desc">Run a quick check if your phone and PC can&apos;t see each other.</p>
           </div>
-          <button className="btn" onClick={onToggleDiag}>{showDiag ? 'Hide Details' : 'Run Check'}</button>
+          <button className="btn" onClick={onToggleDiag}>{showDiag ? 'Hide' : 'Check'}</button>
         </div>
         <AnimatePresence>
           {showDiag && doctor && (
             <motion.div className="diag-panel" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }}>
               {doctor.checks.map(c => (
                 <div key={c.name} className="diag-row">
-                  <div className="row-wrap"><span className={`pill pill-${c.status}`}>{c.status}</span><span style={{ fontWeight: 500 }}>{c.name}</span></div>
-                  <span className="card-desc mono">{c.detail}</span>
+                  <div className="row-wrap"><span className={`pill pill-${c.status}`}>{c.status === 'pass' ? 'OK' : c.status === 'warn' ? 'Check' : 'Issue'}</span><span style={{ fontWeight: 500 }}>{c.name}</span></div>
+                  <span className="card-desc">{c.hint || c.detail}</span>
                 </div>
               ))}
-              <div className="divider" />
-              <div className="diag-row">
-                <span className="path-chip" style={{ flex: 1 }}>{doctor.firewall_command}</span>
-                <button className="btn" onClick={() => onCopyText(doctor.firewall_command, 'Command copied!')}><Copy size={14} /> Copy Rule</button>
-              </div>
-              <div className="card-desc mono">Device: {state.device_name} · Cert: {shortFp(state.fingerprint)}</div>
             </motion.div>
           )}
         </AnimatePresence>

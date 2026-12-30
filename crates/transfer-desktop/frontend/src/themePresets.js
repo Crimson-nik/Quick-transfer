@@ -1,39 +1,37 @@
-// RustyFiles-inspired theme architecture for QuickTransfer Desktop.
-// Separates Color Palette (built-in or custom `theme.toml`) from Background Material
-// (`solid` default for ~0% iGPU usage, `mica`, `frosted`, and opt-in WebGL2 `rays`).
+// Theme palettes and background materials for QuickTransfer Desktop.
 
 export const THEME_MATERIALS = [
   {
     id: 'solid',
     label: 'Solid',
-    desc: 'Crisp opaque colors — recommended for low GPU usage',
-    gpu: '~0% GPU',
+    desc: 'Crisp opaque surfaces',
+    gpu: 'Default',
   },
   {
     id: 'mica',
     label: 'Mica',
-    desc: 'Soft tinted ambient gradient without heavy blur',
-    gpu: '<1% GPU',
+    desc: 'Soft tinted ambient background',
+    gpu: 'Light',
   },
   {
     id: 'frosted',
     label: 'Frosted Glass',
-    desc: 'Translucent blurred glass over static nebula backdrop',
-    gpu: '1–3% GPU',
+    desc: 'Translucent blurred glass cards',
+    gpu: 'Glass',
   },
   {
     id: 'rays',
     label: 'Live Rays',
-    desc: 'Interactive WebGL2 ParticleRays hero (capped at 30 FPS)',
-    gpu: 'WebGL2',
+    desc: 'Interactive animated light rays backdrop',
+    gpu: 'Animated',
   },
 ];
 
 export const PARTICLE_PRESETS = [
-  { value: 0, label: 'Rays only' },
-  { value: 2500, label: '2.5k Light' },
-  { value: 6000, label: '6k Balanced' },
-  { value: 16500, label: '16.5k Ultra' },
+  { value: 0, label: 'Minimal' },
+  { value: 2500, label: 'Light' },
+  { value: 6000, label: 'Balanced' },
+  { value: 16500, label: 'Full' },
 ];
 
 export const THEME_PALETTES = [
