@@ -1,7 +1,6 @@
 package app.quicktransfer
 
 import android.Manifest
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,10 +24,17 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -36,6 +42,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -46,8 +56,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -63,6 +75,7 @@ import app.quicktransfer.ui.PermissionsOnboardingDialog
 import app.quicktransfer.ui.TransfersDialog
 import app.quicktransfer.ui.qtTextFieldColors
 import app.quicktransfer.util.BackgroundTransferManager
+import app.quicktransfer.util.ClipboardPayload
 import app.quicktransfer.util.FileActions
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -203,6 +216,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QuickTransferScreen(
     activity: ComponentActivity,
@@ -264,6 +278,8 @@ fun QuickTransferScreen(
         )
     }
     val (appVersionCode, appVersionName) = remember { UpdateChecker.currentVersion(activity) }
+    val appCertSha256 = remember { UpdateChecker.signingCertSha256(activity) }
+    var installErrorDialog by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf(UpdateChecker.loadPending(activity)) }
     var updateStatus by remember { mutableStateOf("v$appVersionName (build $appVersionCode)") }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -303,7 +319,7 @@ fun QuickTransferScreen(
     var addrInput by remember { mutableStateOf("") }
     var pinInput by remember { mutableStateOf("") }
     var uriInput by remember { mutableStateOf("") }
-    var msgInput by remember { mutableStateOf("") }
+    val msgFieldState = rememberTextFieldState()
     var showTrouble by remember { mutableStateOf(false) }
     var troubleText by remember { mutableStateOf("") }
 
@@ -974,6 +990,35 @@ fun QuickTransferScreen(
         )
     }
 
+    // Signing-key mismatch or package install error explanation dialog
+    installErrorDialog?.let { errMsg ->
+        AlertDialog(
+            onDismissRequest = { installErrorDialog = null },
+            containerColor = tokens.contentBg,
+            titleContentColor = tokens.text,
+            textContentColor = tokens.text,
+            title = { Text("Update Couldn't Install", fontWeight = FontWeight.Bold, color = tokens.text) },
+            text = { Text(errMsg, style = MaterialTheme.typography.bodySmall, color = tokens.text) },
+            confirmButton = {
+                Button(
+                    shape = RoundedCornerShape(999.dp),
+                    onClick = {
+                        installErrorDialog = null
+                        runCatching {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.parse("package:${activity.packageName}")
+                            }
+                            activity.startActivity(intent)
+                        }
+                    },
+                ) { Text("App Info") }
+            },
+            dismissButton = {
+                TextButton(onClick = { installErrorDialog = null }) { Text("Close") }
+            },
+        )
+    }
+
     // Transfers History & Active Queue Modal
     if (showTransfers) {
         TransfersDialog(
@@ -1309,34 +1354,101 @@ fun QuickTransferScreen(
                     }
                     IconButton(onClick = {
                         scope.launch {
-                            val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(activity)?.toString().orEmpty()
-                            if (clipText.isBlank()) {
-                                Toast.makeText(activity, "Clipboard is empty.", Toast.LENGTH_SHORT).show()
-                            } else {
-                                val res = QuickTransferBridge.sendClipboardText(peer.deviceId, clipText)
-                                val ok = runCatching { JSONObject(res).optBoolean("ok") }.getOrDefault(false)
-                                Toast.makeText(activity, if (ok) "Clipboard sent to ${peer.displayName}!" else "Could not send clipboard.", Toast.LENGTH_SHORT).show()
+                            when (val payload = FileActions.readClipboardPayload(activity)) {
+                                is ClipboardPayload.Uris -> {
+                                    BackgroundTransferManager.sendUris(
+                                        context = activity,
+                                        peerId = peer.deviceId,
+                                        peerName = peer.displayName,
+                                        uris = payload.uris,
+                                        hasAllFilesAccess = hasAllFilesAccess,
+                                        onFinished = { _, _ -> refreshMessages(peer.deviceId) },
+                                    )
+                                }
+                                is ClipboardPayload.Text -> {
+                                    val res = QuickTransferBridge.sendClipboardText(peer.deviceId, payload.text)
+                                    val ok = runCatching { JSONObject(res).optBoolean("ok") }.getOrDefault(false)
+                                    Toast.makeText(
+                                        activity,
+                                        if (ok) "Clipboard sent to ${peer.displayName}!" else "Could not send clipboard.",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                ClipboardPayload.Empty -> {
+                                    Toast.makeText(
+                                        activity,
+                                        "Clipboard is empty — copy text/screenshot or long-press Message to paste.",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
                             }
                         }
                     }) {
                         Icon(Icons.Default.ContentPaste, contentDescription = "Send clipboard")
                     }
-                    OutlinedTextField(
-                        value = msgInput,
-                        onValueChange = { msgInput = it },
-                        placeholder = { Text("Message…") },
-                        singleLine = true,
+                    val receiveContentListener = remember(peer.deviceId, hasAllFilesAccess) {
+                        object : ReceiveContentListener {
+                            override fun onReceive(transferableContent: TransferableContent): TransferableContent? {
+                                if (!transferableContent.hasMediaType(MediaType.Image) &&
+                                    !transferableContent.hasMediaType(MediaType.All)
+                                ) {
+                                    return transferableContent
+                                }
+                                val pastedUris = mutableListOf<Uri>()
+                                val remaining = transferableContent.consume { item ->
+                                    val u = item.uri
+                                    if (u != null) {
+                                        pastedUris.add(u)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                if (pastedUris.isNotEmpty()) {
+                                    BackgroundTransferManager.sendUris(
+                                        context = activity,
+                                        peerId = peer.deviceId,
+                                        peerName = peer.displayName,
+                                        uris = pastedUris,
+                                        hasAllFilesAccess = hasAllFilesAccess,
+                                        onFinished = { _, _ -> refreshMessages(peer.deviceId) },
+                                    )
+                                }
+                                return remaining
+                            }
+                        }
+                    }
+                    Surface(
                         shape = RoundedCornerShape(999.dp),
-                        colors = qtTextFieldColors(tokens),
+                        color = tokens.windowBg.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, cardBorderColor),
                         modifier = Modifier.weight(1f),
-                    )
+                    ) {
+                        BasicTextField(
+                            state = msgFieldState,
+                            lineLimits = TextFieldLineLimits.SingleLine,
+                            textStyle = TextStyle(color = tokens.text, fontSize = 15.sp),
+                            cursorBrush = SolidColor(tokens.accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .contentReceiver(receiveContentListener),
+                            decorator = { innerTextField ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (msgFieldState.text.isEmpty()) {
+                                        Text("Message…", color = tokens.muted, fontSize = 15.sp)
+                                    }
+                                    innerTextField()
+                                }
+                            },
+                        )
+                    }
                     Button(
                         shape = RoundedCornerShape(999.dp),
                         onClick = {
-                            val text = msgInput.trim()
+                            val text = msgFieldState.text.toString().trim()
                             if (text.isNotEmpty()) {
-                                msgInput = ""
+                                msgFieldState.clearText()
                                 scope.launch {
                                     QuickTransferBridge.sendMessage(peer.deviceId, text)
                                     refreshMessages(peer.deviceId)
@@ -1401,7 +1513,11 @@ fun QuickTransferScreen(
                                         if (dlNow is UpdateDownloadState.Ready && dlNow.info.versionCode == updBanner.versionCode) {
                                             UpdateChecker.launchInstaller(activity, dlNow.info, dlNow.apkFile)
                                                 .onSuccess { setStatus(it) }
-                                                .onFailure { setStatus(it.message ?: "Could not open installer", error = true) }
+                                                .onFailure {
+                                                    val msg = it.message ?: "Could not open installer"
+                                                    setStatus(msg.lineSequence().firstOrNull() ?: msg, error = true)
+                                                    installErrorDialog = msg
+                                                }
                                         } else {
                                             UpdateDownloadManager.startOrResume(activity, updBanner, autoOpenInstaller = true)
                                         }
@@ -2099,7 +2215,25 @@ fun QuickTransferScreen(
                                     val dlProgress = if (dl is UpdateDownloadState.Downloading) dl.progress else 0f
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
-                                            Text("App Updates", fontWeight = FontWeight.SemiBold, color = tokens.text)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text("App Updates", fontWeight = FontWeight.SemiBold, color = tokens.text)
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = tokens.accent.copy(alpha = 0.16f),
+                                                ) {
+                                                    Text(
+                                                        "v$appVersionName · #$appVersionCode",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = tokens.accent,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 when {
                                                     isReady -> "v${upd!!.versionName} downloaded & verified — ready to install!"
@@ -2164,7 +2298,11 @@ fun QuickTransferScreen(
                                                     if (dl is UpdateDownloadState.Ready && dl.info.versionCode == upd.versionCode) {
                                                         UpdateChecker.launchInstaller(activity, dl.info, dl.apkFile)
                                                             .onSuccess { setStatus(it) }
-                                                            .onFailure { setStatus(it.message ?: "Could not open installer", error = true) }
+                                                            .onFailure {
+                                                                val msg = it.message ?: "Could not open installer"
+                                                                setStatus(msg.lineSequence().firstOrNull() ?: msg, error = true)
+                                                                installErrorDialog = msg
+                                                            }
                                                     } else {
                                                         UpdateDownloadManager.startOrResume(activity, upd, autoOpenInstaller = true)
                                                     }
@@ -2217,6 +2355,21 @@ fun QuickTransferScreen(
                                     if (showTrouble && troubleText.isNotEmpty()) {
                                         Text(troubleText.take(400), style = MaterialTheme.typography.bodySmall)
                                     }
+                                }
+                            }
+
+                            // App Info Card (version, build, package, signing key)
+                            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, border = glassBorder, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("App Info", fontWeight = FontWeight.SemiBold, color = tokens.text)
+                                    Text("Version: v$appVersionName (build $appVersionCode)", style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+                                    Text("Package: ${activity.packageName}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = tokens.muted)
+                                    Text(
+                                        "Signing key: ${appCertSha256.take(8).ifBlank { "unknown" }} · Pure Rust TLS 1.3 (arm64-v8a)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = tokens.muted,
+                                    )
                                 }
                             }
                         }

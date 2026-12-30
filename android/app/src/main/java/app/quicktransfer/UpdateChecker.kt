@@ -2,6 +2,8 @@ package app.quicktransfer
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -31,6 +33,7 @@ data class AppUpdateInfo(
     val apkUrl: String,
     val sha256: String,
     val notes: String,
+    val certSha256: String = "",
 )
 
 sealed class UpdateCheckResult {
@@ -62,6 +65,7 @@ object UpdateChecker {
     private const val K_URL = "pending_update_url"
     private const val K_SHA = "pending_update_sha"
     private const val K_NOTES = "pending_update_notes"
+    private const val K_CERT = "pending_update_cert"
 
     fun updatesDir(context: Context): File = File(context.filesDir, "updates").apply { mkdirs() }
 
@@ -82,6 +86,57 @@ object UpdateChecker {
         code to (pkgInfo.versionName ?: "0.2.0")
     }.getOrDefault(1 to "0.2.0")
 
+    private fun certSha256Of(pkgInfo: PackageInfo?): String {
+        if (pkgInfo == null) return ""
+        val sigBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = pkgInfo.signingInfo ?: return ""
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners.firstOrNull()?.toByteArray()
+            } else {
+                signingInfo.signingCertificateHistory.firstOrNull()?.toByteArray()
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures?.firstOrNull()?.toByteArray()
+        } ?: return ""
+        return runCatching {
+            MessageDigest.getInstance("SHA-256").digest(sigBytes)
+                .joinToString("") { String.format(Locale.US, "%02X", it) }
+        }.getOrDefault("")
+    }
+
+    fun signingCertSha256(context: Context): String = runCatching {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        certSha256Of(context.packageManager.getPackageInfo(context.packageName, flags))
+    }.getOrDefault("")
+
+    fun archiveCertAndVersion(context: Context, apkFile: File): Pair<Int, String>? = runCatching {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        @Suppress("DEPRECATION")
+        val info = context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        if (info == null) {
+            null
+        } else {
+            val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode
+            }
+            verCode to certSha256Of(info)
+        }
+    }.getOrNull()
+
     fun savePending(context: Context, info: AppUpdateInfo) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putInt(K_CODE, info.versionCode)
@@ -90,6 +145,7 @@ object UpdateChecker {
             .putString(K_URL, info.apkUrl)
             .putString(K_SHA, info.sha256)
             .putString(K_NOTES, info.notes)
+            .putString(K_CERT, info.certSha256)
             .apply()
     }
 
@@ -105,13 +161,14 @@ object UpdateChecker {
             apkUrl = url,
             sha256 = p.getString(K_SHA, "") ?: "",
             notes = p.getString(K_NOTES, "") ?: "",
+            certSha256 = p.getString(K_CERT, "") ?: "",
         )
     }
 
     fun clearPending(context: Context, deleteFiles: Boolean = true) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .remove(K_CODE).remove(K_NAME).remove(K_APK)
-            .remove(K_URL).remove(K_SHA).remove(K_NOTES)
+            .remove(K_URL).remove(K_SHA).remove(K_NOTES).remove(K_CERT)
             .apply()
         if (deleteFiles) {
             runCatching { updatesDir(context).listFiles()?.forEach { if (it.isFile) it.delete() } }
@@ -185,6 +242,7 @@ object UpdateChecker {
                 apkUrl = obj.optString("apkUrl", ""),
                 sha256 = obj.optString("sha256", ""),
                 notes = obj.optString("notes", ""),
+                certSha256 = obj.optString("certSha256", ""),
             )
             if (!info.apkUrl.startsWith("https://", ignoreCase = true)) {
                 return@withContext UpdateCheckResult.Failed("Insecure update URL rejected (HTTPS required).")
@@ -212,6 +270,24 @@ object UpdateChecker {
     fun launchInstaller(context: Context, info: AppUpdateInfo, apkFile: File): Result<String> = runCatching {
         if (!apkFile.exists() || apkFile.length() <= 1024L) {
             error("Downloaded APK not found — please tap Download.")
+        }
+        val (curCode, curName) = currentVersion(context)
+        val curCert = signingCertSha256(context)
+        val archive = archiveCertAndVersion(context, apkFile)
+        if (archive != null) {
+            val (apkCode, apkCert) = archive
+            if (apkCode < curCode) {
+                error("Cannot downgrade from v$curName (build $curCode) to build $apkCode.")
+            }
+            if (curCert.isNotBlank() && apkCert.isNotBlank() && !curCert.equals(apkCert, ignoreCase = true)) {
+                error(
+                    "Signing key mismatch — Android blocks in-place updates when the signing certificate changes.\n\n" +
+                        "Installed key: ${curCert.take(8)}…\n" +
+                        "Update v${info.versionName} key: ${apkCert.take(8)}…\n\n" +
+                        "This happens once when moving from a feature branch APK to main (or if GitHub Actions cache resets). " +
+                        "Uninstall QuickTransfer once and install v${info.versionName} cleanly — future main builds will update in-place.",
+                )
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()

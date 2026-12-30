@@ -107,6 +107,8 @@ jobs:
           APK_PATH="android/app/build/outputs/apk/debug/${APK_NAME}"
           cp android/app/build/outputs/apk/debug/app-debug.apk "$APK_PATH"
           SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          CERT_SHA256="$(keytool -list -v -keystore "$QT_KEYSTORE_PATH" -storepass "${QT_KEYSTORE_PASS:-android}" -alias "${QT_KEY_ALIAS:-androiddebugkey}" 2>/dev/null | grep -i 'SHA256:' | head -n 1 | awk '{print $2}' | tr -d ':')"
+          echo "Signing certificate SHA-256: ${CERT_SHA256:-unknown}"
           NOTES="$(git log -1 --pretty=%s | sed 's/"/\\"/g')"
           REPO="${GITHUB_REPOSITORY}"
           cat > android/app/build/outputs/apk/debug/update.json <<EOF
@@ -116,6 +118,7 @@ jobs:
             "apkName": "${APK_NAME}",
             "apkUrl": "https://github.com/${REPO}/releases/download/android-latest/${APK_NAME}",
             "sha256": "${SHA256}",
+            "certSha256": "${CERT_SHA256}",
             "notes": "${NOTES}"
           }
           EOF

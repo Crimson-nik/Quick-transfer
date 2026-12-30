@@ -1,5 +1,6 @@
 package app.quicktransfer.util
 
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -22,7 +23,35 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+sealed class ClipboardPayload {
+    data class Uris(val uris: List<Uri>) : ClipboardPayload()
+    data class Text(val text: String) : ClipboardPayload()
+    data object Empty : ClipboardPayload()
+}
+
 object FileActions {
+    /**
+     * Reads images/screenshots/files first (Samsung One UI & Android 12+ place screenshots on
+     * the clipboard as content:// image URIs with empty coerceToText()), then falls back to text.
+     */
+    fun readClipboardPayload(context: Context): ClipboardPayload {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return ClipboardPayload.Empty
+        val clip = runCatching { cm.primaryClip }.getOrNull() ?: return ClipboardPayload.Empty
+        val uris = mutableListOf<Uri>()
+        for (i in 0 until clip.itemCount) {
+            val u = clip.getItemAt(i)?.uri
+            if (u != null) uris.add(u)
+        }
+        if (uris.isNotEmpty()) return ClipboardPayload.Uris(uris)
+
+        val parts = mutableListOf<String>()
+        for (i in 0 until clip.itemCount) {
+            val t = clip.getItemAt(i)?.coerceToText(context)?.toString()?.trim().orEmpty()
+            if (t.isNotEmpty()) parts.add(t)
+        }
+        return if (parts.isNotEmpty()) ClipboardPayload.Text(parts.joinToString("\n")) else ClipboardPayload.Empty
+    }
     fun formatBytes(bytes: Long): String {
         val kb = bytes / 1024.0
         val mb = kb / 1024.0
@@ -100,11 +129,29 @@ object FileActions {
             tryResolveDirectPath(context, uri)?.let { return it to false }
         }
         return runCatching {
-            val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val rawName = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
                 val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
-            } ?: "shared_${System.currentTimeMillis()}"
-            val safeName = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            }
+            val mime = context.contentResolver.getType(uri)
+            val extFromMime = if (!mime.isNullOrBlank()) {
+                MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+            } else null
+            val baseName = if (!rawName.isNullOrBlank()) {
+                rawName
+            } else if (mime?.startsWith("image/") == true) {
+                "screenshot_${System.currentTimeMillis()}"
+            } else {
+                "shared_${System.currentTimeMillis()}"
+            }
+            val withExt = if (!baseName.contains('.') && !extFromMime.isNullOrBlank()) {
+                "$baseName.$extFromMime"
+            } else if (!baseName.contains('.') && mime?.startsWith("image/") == true) {
+                "$baseName.png"
+            } else {
+                baseName
+            }
+            val safeName = withExt.replace(Regex("[\\\\/:*?\"<>|]"), "_")
             val out = File(context.cacheDir, safeName)
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(out).use { output -> input.copyTo(output) }

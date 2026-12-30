@@ -29,6 +29,8 @@
 - `docs/SIGNPATH_SETUP.md` — step-by-step free SignPath Foundation OSS Windows code-signing guide.
 - `crates/transfer-desktop/Cargo.toml`, `src/tray.rs`, `src/config.rs`, `src/state.rs`, `src/commands/system.rs`, `src/main.rs`, `frontend/src/views/SettingsView.jsx`, `frontend/src/App.jsx` — native Tauri v2 system tray icon (`Open QuickTransfer` / `Quit QuickTransfer`, left-click restore) with `close_to_tray` toggle (default `true`).
 - `crates/transfer-discovery/src/lib.rs`, `crates/transfer-core/src/lib.rs` — `PEER_TTL_SECS = 12` pruning in `list_peers()`, `ServiceEvent::ServiceRemoved` handling, `replace_peers()` on active scan, and unit test `prunes_stale_peers_and_replaces_on_scan`.
+- `android/app/src/main/java/app/quicktransfer/UpdateChecker.kt`, `MainActivity.kt`, `.github/workflows/android-apk.yml` — pre-install signing cert SHA-256 & downgrade checks with explicit mismatch dialog (`App Info` shortcut), `v<name> · #<code>` pill in App Updates, dedicated **App Info** card, and `certSha256` logged in CI & `update.json`.
+- `android/app/src/main/java/app/quicktransfer/util/FileActions.kt`, `MainActivity.kt` — `readClipboardPayload()` handles screenshot/image `content://` URIs before text, MIME-based extension detection in `resolveUriForSend()`, and chat composer migrated to `BasicTextField(state)` + `Modifier.contentReceiver` for long-press/keyboard image paste.
 - `android/app/src/main/java/app/quicktransfer/MainActivity.kt`, `crates/transfer-desktop/frontend/src/views/ConnectView.jsx`, `crates/transfer-desktop/frontend/src/App.jsx` — clear stale list before scan, parse fresh `scan_network` payload directly, report new vs. already-paired counts, and hide already-paired `device_id`s from `Connect`.
 
 ---
