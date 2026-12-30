@@ -39,6 +39,15 @@ export default function SettingsView({
   onOpenShortcuts,
   onRefreshFirewall,
   onAllowFirewall,
+  onRemoveFirewall,
+  desktopUpdate,
+  isCheckingUpdate,
+  isDownloadingUpdate,
+  updateProgress,
+  onCheckUpdate,
+  onInstallUpdate,
+  cachedPreviewCount,
+  onTrimCache,
   onRerunOnboarding,
   onToggleDiag,
   onCopyText,
@@ -215,13 +224,56 @@ export default function SettingsView({
       </div>
 
       <div className="glass-card setting-card">
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <h3 className="card-title">App Updates</h3>
+          <p className="card-desc">
+            {desktopUpdate?.message || `QuickTransfer Desktop v${state.app_version || '0.1.0'} · fetches installers from desktop-latest release.`}
+          </p>
+          {isDownloadingUpdate && (
+            <div className="transfer-bar" style={{ marginTop: 8 }}>
+              <div className="transfer-bar-fill" style={{ width: `${Math.round(updateProgress * 100)}%` }} />
+            </div>
+          )}
+        </div>
+        <div className="row-wrap">
+          <button className="btn" disabled={isCheckingUpdate || isDownloadingUpdate} onClick={onCheckUpdate}>
+            {isCheckingUpdate ? 'Checking…' : 'Check'}
+          </button>
+          {desktopUpdate?.update_available && (
+            <button className="btn btn-primary" disabled={isDownloadingUpdate} onClick={onInstallUpdate}>
+              {isDownloadingUpdate
+                ? `Downloading ${Math.round(updateProgress * 100)}%`
+                : desktopUpdate.ready_to_install
+                  ? `Install v${desktopUpdate.manifest?.version_name || ''}`
+                  : `Download v${desktopUpdate.manifest?.version_name || ''}`}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="glass-card setting-card">
+        <div>
+          <h3 className="card-title">Memory &amp; Config</h3>
+          <p className="card-desc">
+            Lazy-loaded WebGL2 + low-RAM WebView2 flags active · {cachedPreviewCount || 0} photo preview(s) cached in memory.
+          </p>
+        </div>
+        <div className="row-wrap">
+          <button className="btn" onClick={onTrimCache}>Trim Cache</button>
+          <button className="btn" onClick={() => invoke('open_config_folder').catch(() => {})}>
+            <FolderOpen size={14} /> Config Folder
+          </button>
+        </div>
+      </div>
+
+      <div className="glass-card setting-card">
         <div className="row-wrap" style={{ minWidth: 0, flex: 1 }}>
           {firewall.allowed ? <ShieldCheck size={20} color="var(--success)" /> : <ShieldAlert size={20} color="var(--warning)" />}
           <div style={{ minWidth: 0 }}>
             <div className="row-wrap" style={{ gap: 8 }}>
               <h3 className="card-title">Network &amp; Firewall</h3>
               <span className={`pill ${firewall.allowed ? 'pill-pass' : 'pill-warn'}`}>
-                {!firewall.profile ? 'Checking' : firewall.allowed ? `Ready · ${firewall.profile}` : `Needs rule · ${firewall.profile}`}
+                {!firewall.profile ? 'Checking' : firewall.allowed ? `Connected · ${firewall.profile}` : `Needs rule · ${firewall.profile}`}
               </span>
             </div>
             <p className="card-desc">{firewall.detail}</p>
@@ -229,8 +281,14 @@ export default function SettingsView({
         </div>
         <div className="row-wrap">
           <button className="btn" onClick={onRefreshFirewall}><RefreshCw size={14} /> Check</button>
-          <button className="btn" onClick={onRerunOnboarding}>Re-run Setup</button>
-          <button className="btn btn-ink" onClick={onAllowFirewall}>Allow Firewall</button>
+          {firewall.allowed ? (
+            <button className="btn" onClick={onRemoveFirewall}>Disconnect</button>
+          ) : (
+            <>
+              <button className="btn" onClick={onRerunOnboarding}>Re-run Setup</button>
+              <button className="btn btn-ink" onClick={onAllowFirewall}>Allow Firewall</button>
+            </>
+          )}
         </div>
       </div>
 

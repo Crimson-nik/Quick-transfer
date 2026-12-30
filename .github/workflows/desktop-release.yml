@@ -64,6 +64,8 @@ jobs:
 
       - name: Build desktop bundles
         working-directory: crates/transfer-desktop
+        env:
+          QT_BUILD_NUM: ${{ github.run_number }}
         run: cargo tauri build
 
       - name: Collect installer artifacts (Windows)
@@ -101,15 +103,66 @@ jobs:
             echo "No installer files found to publish."
             exit 0
           fi
-          # Retry briefly to avoid Windows/Linux matrix race when creating the release
           for ATTEMPT in 1 2 3; do
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" dist-installers/* --clobber && break
             else
               gh release create "$TAG" dist-installers/* \
                 --title "QuickTransfer Desktop Latest" \
-                --notes "Latest automated Windows (NSIS Setup .exe / .msi) and Linux (.AppImage / .deb) installers. Install once to %LOCALAPPDATA%\\Programs\\QuickTransfer with zero repeated security prompts." \
+                --notes "Latest automated Windows (NSIS Setup .exe / .msi) and Linux (.AppImage / .deb) installers. Use Settings → App Updates inside QuickTransfer to update anytime." \
                 --target "$GITHUB_SHA" && break
             fi
             sleep 4
           done
+
+  publish-update-manifest:
+    name: Publish desktop-update.json
+    needs: build-desktop
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-installers
+
+      - name: Generate and publish desktop-update.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REPO="${GITHUB_REPOSITORY}"
+          BUILD_NUM="${GITHUB_RUN_NUMBER}"
+          VER_NAME="0.1.${BUILD_NUM}"
+          NOTES="$(git log -1 --pretty=%s | sed 's/"/\\"/g')"
+          WIN_FILE="$(ls all-installers/QuickTransfer-Windows-Installers/*.exe 2>/dev/null | head -n 1 || true)"
+          LIN_FILE="$(ls all-installers/QuickTransfer-Linux-Installers/*.AppImage 2>/dev/null | head -n 1 || true)"
+          WIN_NAME="" ; WIN_URL="" ; WIN_SHA=""
+          LIN_NAME="" ; LIN_URL="" ; LIN_SHA=""
+          if [ -n "$WIN_FILE" ]; then
+            WIN_NAME="$(basename "$WIN_FILE")"
+            WIN_URL="https://github.com/${REPO}/releases/download/desktop-latest/${WIN_NAME}"
+            WIN_SHA="$(sha256sum "$WIN_FILE" | awk '{print $1}')"
+          fi
+          if [ -n "$LIN_FILE" ]; then
+            LIN_NAME="$(basename "$LIN_FILE")"
+            LIN_URL="https://github.com/${REPO}/releases/download/desktop-latest/${LIN_NAME}"
+            LIN_SHA="$(sha256sum "$LIN_FILE" | awk '{print $1}')"
+          fi
+          cat > desktop-update.json <<EOF
+          {
+            "build_number": ${BUILD_NUM},
+            "version_name": "${VER_NAME}",
+            "notes": "${NOTES}",
+            "windows_name": "${WIN_NAME}",
+            "windows_url": "${WIN_URL}",
+            "windows_sha256": "${WIN_SHA}",
+            "linux_name": "${LIN_NAME}",
+            "linux_url": "${LIN_URL}",
+            "linux_sha256": "${LIN_SHA}"
+          }
+          EOF
+          cat desktop-update.json
+          gh release upload "desktop-latest" desktop-update.json --clobber

@@ -27,9 +27,23 @@ export default function TransfersView({
           <h1 className="page-title">Transfers</h1>
           <p className="page-subtitle">Active streams &amp; resumable history — paused or dropped transfers resume from the last verified chunk.</p>
         </div>
-        <button className="btn" onClick={onRefresh}>
-          <RefreshCw size={14} /> Refresh
-        </button>
+        <div className="row-wrap">
+          {transferJobs.some(j => j.status === 'done' || j.status === 'skipped' || j.status === 'cancelled') && (
+            <button
+              className="btn"
+              onClick={async () => {
+                const finished = transferJobs.filter(j => j.status === 'done' || j.status === 'skipped' || j.status === 'cancelled');
+                await Promise.all(finished.map(j => invoke('delete_transfer_job', { jobId: j.job_id }).catch(() => {})));
+                onRefresh();
+              }}
+            >
+              Clear Finished
+            </button>
+          )}
+          <button className="btn" onClick={onRefresh}>
+            <RefreshCw size={14} /> Refresh
+          </button>
+        </div>
       </div>
 
       {liveItems.length > 0 && (

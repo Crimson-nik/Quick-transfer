@@ -3,6 +3,7 @@
 use crate::config::{config_dir, host_device_name, save_config};
 use crate::state::{boot_engine, format_bytes, get_engine, spawn_event_forwarder, AppSnapshot, AppState, FirewallStatus};
 use crate::themes::{self, CustomThemeDef};
+use crate::updater::{self, DesktopUpdateManifest, DesktopUpdateStatus};
 use std::sync::Arc;
 use tauri::{AppHandle, State};
 use tokio_util::sync::CancellationToken;
@@ -242,7 +243,7 @@ fn check_firewall_blocking() -> FirewallStatus {
             .unwrap_or_else(|| "Any".to_owned());
 
         let detail = if rules_ok {
-            format!("Allowed for TCP {DEFAULT_PORT} & UDP 53317 ({profile} network).")
+            format!("Connected — QuickTransfer App, TCP {DEFAULT_PORT}, UDP 53317, mDNS 5353 allowed ({profile} network).")
         } else if profile.eq_ignore_ascii_case("Public") {
             "Windows Firewall blocks incoming phone connections on Public / Hotspot Wi-Fi.".to_owned()
         } else {
@@ -489,6 +490,115 @@ pub fn cleanup_vault(state: State<'_, AppState>) -> Result<String, String> {
         .cleanup_default_stale(&active_ids)
         .map_err(|e| e.to_string())?;
     Ok(format!("Removed {removed} stale partial file(s)."))
+}
+
+#[tauri::command]
+pub async fn remove_firewall() -> Result<String, String> {
+    tokio::task::spawn_blocking(|| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let tmp_dir = config_dir();
+            let _ = std::fs::create_dir_all(tmp_dir);
+            let ps_path = tmp_dir.join("qt_remove_firewall.ps1");
+            let err_path = tmp_dir.join("qt_remove_firewall.err");
+            let _ = std::fs::remove_file(&err_path);
+
+            let err_escaped = err_path.to_string_lossy().replace('\'', "''");
+            let script = format!(
+                "$ErrorActionPreference = 'Stop'\n\
+                 try {{\n\
+                   Get-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\n\
+                   exit 0\n\
+                 }} catch {{\n\
+                   $_ | Out-String | Set-Content -Path '{err_escaped}' -Encoding UTF8\n\
+                   exit 1\n\
+                 }}\n"
+            );
+            std::fs::write(&ps_path, script)
+                .map_err(|e| format!("Could not prepare firewall script: {e}"))?;
+
+            let ps_arg_path = ps_path.to_string_lossy().replace('"', "");
+            let arg_line = format!(
+                "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{ps_arg_path}\""
+            );
+            let arg_line_ps = arg_line.replace('\'', "''");
+            let launcher = format!(
+                "try {{ $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '{arg_line_ps}'; if ($null -eq $p) {{ exit 1 }}; exit $p.ExitCode }} catch {{ $_ | Out-String | Set-Content -Path '{err_escaped}' -Encoding UTF8; exit 2 }}"
+            );
+            let status = std::process::Command::new("powershell")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    &launcher,
+                ])
+                .status()
+                .map_err(|e| format!("Could not launch firewall prompt: {e}"))?;
+
+            let err_detail = std::fs::read_to_string(&err_path)
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let _ = std::fs::remove_file(&ps_path);
+            let _ = std::fs::remove_file(&err_path);
+
+            if status.success() && !check_firewall_blocking().allowed {
+                Ok("Removed all QuickTransfer Windows Firewall rules.".to_owned())
+            } else if let Some(msg) = err_detail {
+                Err(format!("Could not remove firewall rules: {msg}"))
+            } else if status.code() == Some(2) {
+                Err("Administrator prompt was cancelled.".to_owned())
+            } else {
+                Err("Firewall removal cancelled or incomplete. Click Check to refresh.".to_owned())
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(format!("Run: sudo ufw delete allow {DEFAULT_PORT}/tcp && sudo ufw delete allow 53317/udp"))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn check_desktop_update() -> DesktopUpdateStatus {
+    updater::check_for_update().await
+}
+
+#[tauri::command]
+pub fn get_cached_desktop_update() -> DesktopUpdateStatus {
+    updater::cached_status()
+}
+
+#[tauri::command]
+pub async fn download_desktop_update(
+    app: AppHandle,
+    manifest: DesktopUpdateManifest,
+) -> Result<String, String> {
+    updater::download_and_verify(&app, &manifest).await
+}
+
+#[tauri::command]
+pub fn install_desktop_update() -> Result<String, String> {
+    updater::launch_cached_installer()
+}
+
+#[tauri::command]
+pub async fn open_config_folder() -> Result<String, String> {
+    tokio::task::spawn_blocking(|| {
+        let dir = config_dir();
+        let display = dir.to_string_lossy().to_string();
+        open::that_detached(dir).map_err(|e| format!("Could not open config folder: {e}"))?;
+        Ok(display)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-30 (**Phase 6 Complete: Windows Firewall Root-Cause Fix, Keep-Awake, Shortcuts Palette & Desktop Release CI** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
-**Current Phase**: **Phases 1–6 Complete — Windows Firewall Check Permanently Fixed!** — All 4 firewall rules (`QuickTransfer App`, `TCP 53318`, `UDP 53317`, `mDNS 5353`) now apply cleanly (`Start-Process -ArgumentList` space-quoting fixed) AND `check_firewall_blocking()` reads `HKLM\...\FirewallPolicy\FirewallRules` via `reg.exe` (zero CIM/WMI dependency, works even when `netsh advfirewall` is broken/restricted!). Also fixed `trust-local-build.ps1` to verify `CurrentUser\Root`/`TrustedPublisher` independently every run.
+**Last Updated**: 2026-12-30 (**Phase 7: Desktop Auto-Updater, Firewall `Connected`/`Disconnect`, & WebView2 Low-Memory Tuning** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
+**Current Phase**: **Phases 1–7 Complete — Installer Verified Green on GitHub Actions!** — First Windows (`12.5 MB`) & Linux (`98.7 MB`) installers built green with zero red/yellow warnings and working firewall! Added `remove_firewall` (`Connected`/`Disconnect` UI), full desktop auto-updater (`updater.rs` + `desktop-update.json` manifest job in `desktop-release.yml` mirroring Android), low-RAM WebView2 flags (`--renderer-process-limit=1`, `--js-flags=--max-old-space-size=64`, cache limits), lazy-loaded `ParticleRays.jsx` chunk, auto-trim preview cache (`MAX_PREVIEW_CACHE = 14`), `Memory & Config` controls, and `Clear Finished` in Transfers.
 
 ---
 

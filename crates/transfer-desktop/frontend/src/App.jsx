@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -18,7 +18,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import ParticleRays from './components/ParticleRays.jsx';
+const ParticleRays = React.lazy(() => import('./components/ParticleRays.jsx'));
 import AgentGate from './components/AgentGate.jsx';
 import SwipeToast from './components/SwipeToast.jsx';
 import CrudModals from './components/CrudModals.jsx';
@@ -34,7 +34,7 @@ import {
 } from './themePresets.js';
 import { formatBytes } from './utils/format.js';
 
-const MAX_PREVIEW_CACHE = 30;
+const MAX_PREVIEW_CACHE = 14;
 
 export default function App() {
   const initialTheme = useRef(loadCachedThemePrefs() || { mode: 'dark', material: 'solid', palette: 'midnight' }).current;
@@ -86,6 +86,10 @@ export default function App() {
   const [pendingPairs, setPendingPairs] = useState([]);
   const [outgoingPair, setOutgoingPair] = useState(null);
   const [firewall, setFirewall] = useState({ allowed: true, profile: '', detail: 'Checking firewall…' });
+  const [desktopUpdate, setDesktopUpdate] = useState(null);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [isDownloadingUpdate, setIsDownloadingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState(0);
 
   // File Manager state
   const [drives, setDrives] = useState([]);
@@ -271,15 +275,33 @@ export default function App() {
   useEffect(() => {
     let unlistenEngine;
     let unlistenProgress;
+    let unlistenUpdate;
     let unlistenDrag;
     (async () => {
       const snap = await loadSnapshot();
       if (snap && !snap.onboarding_done) setShowOnboarding(true);
       await Promise.all([loadCustomThemes(), refreshQr(), refreshNearby(), refreshFirewall(), refreshFileManager()]);
+      try {
+        const cachedUpd = await invoke('get_cached_desktop_update');
+        if (cachedUpd) setDesktopUpdate(cachedUpd);
+      } catch {}
+      setTimeout(async () => {
+        try {
+          const freshUpd = await invoke('check_desktop_update');
+          if (freshUpd?.update_available) setDesktopUpdate(freshUpd);
+        } catch {}
+      }, 2800);
       if (snap?.peers?.length > 0) {
         setActivePeerId(snap.peers[0].device_id);
         setView('chat');
       }
+      try {
+        unlistenUpdate = await listen('qt-update-progress', ev => {
+          const u = ev.payload || {};
+          if (typeof u.progress === 'number') setUpdateProgress(u.progress);
+          if (u.done) setIsDownloadingUpdate(false);
+        });
+      } catch {}
       try {
         unlistenEngine = await listen('qt-event', ev => {
           const payload = ev.payload || {};
@@ -334,8 +356,29 @@ export default function App() {
         });
       } catch {}
     })();
-    return () => { unlistenEngine?.(); unlistenProgress?.(); unlistenDrag?.(); };
+    return () => { unlistenEngine?.(); unlistenProgress?.(); unlistenUpdate?.(); unlistenDrag?.(); };
   }, [loadSnapshot, loadCustomThemes, loadMessages, loadTransferJobs, refreshQr, refreshNearby, refreshFirewall, refreshFileManager, notify]);
+
+  // Auto-trim cached base64 image previews when window is hidden/minimized to save WebView2 RAM
+  useEffect(() => {
+    let timer = null;
+    const onVis = () => {
+      if (document.hidden) {
+        timer = setTimeout(() => {
+          setImagePreviews({});
+          requestedPreviewsRef.current.clear();
+        }, 15000);
+      } else if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
 
   // Global keyboard shortcuts (Ctrl+1..4, Esc, F5)
   useEffect(() => {
@@ -451,6 +494,52 @@ export default function App() {
     } catch (e) { notify('Firewall skipped', String(e)); }
   };
 
+  const handleRemoveFirewall = async () => {
+    try {
+      const msg = await invoke('remove_firewall');
+      notify('Firewall disconnected', msg);
+      await refreshFirewall();
+    } catch (e) { notify('Could not remove rules', String(e)); }
+  };
+
+  const handleCheckDesktopUpdate = async () => {
+    setIsCheckingUpdate(true);
+    try {
+      const res = await invoke('check_desktop_update');
+      setDesktopUpdate(res);
+      if (res?.update_available) notify(res.ready_to_install ? 'Update ready!' : 'Update available', res.message);
+      else notify('Up to date', res?.message || 'Latest version installed.');
+    } catch (e) {
+      notify('Update check failed', String(e));
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallDesktopUpdate = async () => {
+    if (!desktopUpdate?.manifest) return;
+    if (desktopUpdate.ready_to_install) {
+      try {
+        const msg = await invoke('install_desktop_update');
+        notify('Installer opened', msg);
+      } catch (e) { notify('Install failed', String(e)); }
+      return;
+    }
+    setIsDownloadingUpdate(true);
+    setUpdateProgress(0);
+    try {
+      await invoke('download_desktop_update', { manifest: desktopUpdate.manifest });
+      const cached = await invoke('get_cached_desktop_update');
+      setDesktopUpdate(cached);
+      const msg = await invoke('install_desktop_update');
+      notify('Installer opened', msg);
+    } catch (e) {
+      notify('Download failed', String(e));
+    } finally {
+      setIsDownloadingUpdate(false);
+    }
+  };
+
   const handleReconnectPeer = async peerId => {
     setConnectingPeer(peerId);
     setActivePeerId(peerId);
@@ -518,20 +607,22 @@ export default function App() {
       <div className="ambient-mesh" aria-hidden="true" />
       {themeMaterial === 'rays' && (
         <div className="bg-layer">
-          <ParticleRays
-            color={activeTokens.accent}
-            particleColor={activeTokens.particle}
-            angle={0}
-            spread={1.08}
-            length={1.04}
-            originX={showGateScreen ? 0.5 : 0.56}
-            particleCount={particleCount}
-            sparkle={1}
-            rippleStrength={1}
-            intro={true}
-            lightMode={isLight}
-            maxFps={30}
-          />
+          <Suspense fallback={null}>
+            <ParticleRays
+              color={activeTokens.accent}
+              particleColor={activeTokens.particle}
+              angle={0}
+              spread={1.08}
+              length={1.04}
+              originX={showGateScreen ? 0.5 : 0.56}
+              particleCount={particleCount}
+              sparkle={1}
+              rippleStrength={1}
+              intro={true}
+              lightMode={isLight}
+              maxFps={30}
+            />
+          </Suspense>
         </div>
       )}
 
@@ -933,6 +1024,19 @@ export default function App() {
                   onOpenShortcuts={() => setShortcutsOpen(true)}
                   onRefreshFirewall={refreshFirewall}
                   onAllowFirewall={handleAllowFirewall}
+                  onRemoveFirewall={handleRemoveFirewall}
+                  desktopUpdate={desktopUpdate}
+                  isCheckingUpdate={isCheckingUpdate}
+                  isDownloadingUpdate={isDownloadingUpdate}
+                  updateProgress={updateProgress}
+                  onCheckUpdate={handleCheckDesktopUpdate}
+                  onInstallUpdate={handleInstallDesktopUpdate}
+                  cachedPreviewCount={Object.keys(imagePreviews).length}
+                  onTrimCache={() => {
+                    setImagePreviews({});
+                    requestedPreviewsRef.current.clear();
+                    notify('Preview cache trimmed', 'Released cached thumbnail memory.');
+                  }}
                   onRerunOnboarding={() => setShowOnboarding(true)}
                   onToggleDiag={async () => {
                     const next = !showDiag; setShowDiag(next);

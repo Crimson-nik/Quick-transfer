@@ -8,6 +8,7 @@ mod fs_cmds;
 mod keep_awake;
 mod state;
 mod themes;
+mod updater;
 
 use config::{load_config, webview_data_dir};
 use state::{boot_engine, spawn_event_forwarder, AppState};
@@ -93,6 +94,12 @@ fn main() {
             commands::system::open_themes_folder,
             commands::system::check_firewall,
             commands::system::allow_firewall,
+            commands::system::remove_firewall,
+            commands::system::check_desktop_update,
+            commands::system::get_cached_desktop_update,
+            commands::system::download_desktop_update,
+            commands::system::install_desktop_update,
+            commands::system::open_config_folder,
             commands::system::write_clipboard,
             commands::system::pick_vault_folder,
             commands::system::reclaim_vault,
