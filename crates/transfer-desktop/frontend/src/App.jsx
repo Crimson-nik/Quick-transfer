@@ -57,6 +57,8 @@ export default function App() {
     startup_error: null,
     onboarding_done: true,
     auto_accept: true,
+    keep_awake: true,
+    close_to_tray: true,
     device_name: 'QuickTransfer',
     device_id: '',
     fingerprint: '',
@@ -881,10 +883,21 @@ export default function App() {
                   setPairUri={setPairUri}
                   onScanNetwork={async () => {
                     setIsScanning(true);
+                    setDiscovered([]);
                     try {
                       const found = await invoke('scan_network');
-                      setDiscovered(found || []);
-                      notify(found?.length ? 'Scan complete' : 'No devices found yet', found?.length ? `Found ${found.length} device(s).` : 'Open QuickTransfer on your phone on the same Wi-Fi/hotspot.');
+                      const list = Array.isArray(found) ? found : [];
+                      setDiscovered(list);
+                      const pairedIds = new Set((state.peers || []).map(p => p.device_id));
+                      const unpairedCount = list.filter(d => !pairedIds.has(d.device_id)).length;
+                      notify(
+                        unpairedCount ? 'Scan complete' : list.length ? 'All nearby devices paired' : 'No new devices found',
+                        unpairedCount
+                          ? `Found ${unpairedCount} new device(s).`
+                          : list.length
+                            ? `${list.length} live device(s) already in Paired Devices.`
+                            : 'Open QuickTransfer on your phone on the same Wi-Fi/hotspot.'
+                      );
                     } catch (e) { notify('Scan failed', String(e)); }
                     finally { setIsScanning(false); }
                   }}
@@ -1019,6 +1032,10 @@ export default function App() {
                   }}
                   onToggleKeepAwake={async () => {
                     await invoke('set_keep_awake', { enabled: !state.keep_awake });
+                    await loadSnapshot();
+                  }}
+                  onToggleCloseToTray={async () => {
+                    await invoke('set_close_to_tray', { enabled: !state.close_to_tray });
                     await loadSnapshot();
                   }}
                   onOpenShortcuts={() => setShortcutsOpen(true)}

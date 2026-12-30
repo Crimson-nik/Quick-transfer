@@ -17,6 +17,7 @@ pub struct DesktopConfig {
     pub onboarding_done: bool,
     pub auto_accept: bool,
     pub keep_awake: bool,
+    pub close_to_tray: bool,
 }
 
 impl Default for DesktopConfig {
@@ -31,6 +32,7 @@ impl Default for DesktopConfig {
             onboarding_done: false,
             auto_accept: true,
             keep_awake: true,
+            close_to_tray: true,
         }
     }
 }
@@ -153,6 +155,7 @@ pub fn load_config() -> DesktopConfig {
             "onboarding_done" => cfg.onboarding_done = val == "true" || val == "1",
             "auto_accept" => cfg.auto_accept = val != "false" && val != "0",
             "keep_awake" => cfg.keep_awake = val != "false" && val != "0",
+            "close_to_tray" => cfg.close_to_tray = val != "false" && val != "0",
             _ => {}
         }
     }
@@ -162,7 +165,7 @@ pub fn load_config() -> DesktopConfig {
 pub fn save_config(cfg: &DesktopConfig) {
     let path = config_file_path();
     let mut out = format!(
-        "theme={}\ntheme_material={}\ntheme_palette={}\nparticle_count={}\nconflict_policy={}\nonboarding_done={}\nauto_accept={}\nkeep_awake={}\n",
+        "theme={}\ntheme_material={}\ntheme_palette={}\nparticle_count={}\nconflict_policy={}\nonboarding_done={}\nauto_accept={}\nkeep_awake={}\nclose_to_tray={}\n",
         cfg.theme,
         cfg.theme_material,
         cfg.theme_palette,
@@ -170,7 +173,8 @@ pub fn save_config(cfg: &DesktopConfig) {
         cfg.conflict_policy,
         cfg.onboarding_done,
         cfg.auto_accept,
-        cfg.keep_awake
+        cfg.keep_awake,
+        cfg.close_to_tray
     );
     if let Some(vault) = &cfg.vault_root {
         out.push_str(&format!("vault={}\n", vault.display()));

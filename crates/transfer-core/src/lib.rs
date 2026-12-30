@@ -185,15 +185,14 @@ impl QuickTransferEngine {
             .unwrap_or_default()
     }
 
-    /// Runs an active `/24` subnet scan and registers any discovered QuickTransfer peers.
+    /// Runs an active `/24` subnet scan and replaces the discovery cache with live peers only.
     pub async fn scan_nearby_peers(&self) -> Vec<transfer_discovery::DiscoveredPeer> {
         let found = scan_lan_peers(self.bound_addr.port(), &self.identity.device_id).await;
         if let Some(disc) = &self.discovery {
-            for p in &found {
-                disc.upsert_manual_peer(p.clone());
-            }
+            disc.replace_peers(found);
+            return disc.list_peers();
         }
-        self.discovered_peers()
+        found
     }
 
     /// Lists active incoming 1-tap pairing prompts waiting for approval.

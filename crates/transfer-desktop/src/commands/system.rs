@@ -31,6 +31,7 @@ pub fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
             onboarding_done: cfg.onboarding_done,
             auto_accept: cfg.auto_accept,
             keep_awake: cfg.keep_awake,
+            close_to_tray: cfg.close_to_tray,
             device_name: host_device_name(),
             device_id: String::new(),
             fingerprint: String::new(),
@@ -69,6 +70,7 @@ pub fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
         onboarding_done: cfg.onboarding_done,
         auto_accept: cfg.auto_accept,
         keep_awake: cfg.keep_awake,
+        close_to_tray: cfg.close_to_tray,
         device_name: engine.identity.display_name.clone(),
         device_id: engine.identity.device_id.clone(),
         fingerprint: short_fingerprint(&engine.identity.cert_sha256),
@@ -144,6 +146,14 @@ pub fn set_keep_awake(state: State<'_, AppState>, enabled: bool) {
     }
     if !enabled {
         state.keep_awake.force_release();
+    }
+}
+
+#[tauri::command]
+pub fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) {
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.close_to_tray = enabled;
+        save_config(&cfg);
     }
 }
 

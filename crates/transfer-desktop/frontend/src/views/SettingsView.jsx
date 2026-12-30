@@ -36,6 +36,7 @@ export default function SettingsView({
   onChangeVault,
   onToggleAutoAccept,
   onToggleKeepAwake,
+  onToggleCloseToTray,
   onOpenShortcuts,
   onRefreshFirewall,
   onAllowFirewall,
@@ -212,6 +213,16 @@ export default function SettingsView({
         </div>
         <button className={`btn${state.keep_awake ? ' btn-primary' : ''}`} onClick={onToggleKeepAwake}>
           {state.keep_awake ? 'On' : 'Off'}
+        </button>
+      </div>
+
+      <div className="glass-card setting-card">
+        <div>
+          <h3 className="card-title">Minimize to system tray on close</h3>
+          <p className="card-desc">Closing the window keeps QuickTransfer quietly ready in the taskbar tray. Use tray menu → Quit to exit.</p>
+        </div>
+        <button className={`btn${state.close_to_tray ? ' btn-primary' : ''}`} onClick={onToggleCloseToTray}>
+          {state.close_to_tray ? 'On' : 'Off'}
         </button>
       </div>
 

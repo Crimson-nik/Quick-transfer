@@ -115,4 +115,13 @@ Status legend: **Done** · **In Progress** · **Partial** · **Pending**
   - Lazy-loaded `ParticleRays.jsx` (`React.lazy` + `Suspense`) into a separate Vite chunk so WebGL2 shader code doesn't load in `Solid`/`Mica`/`Frosted` modes.
   - Lowered `MAX_PREVIEW_CACHE` from 30 → 14, added automatic preview cache release 15 s after the window is hidden/minimized, and added **`Settings → Memory & Config`** (`Trim Cache` + `Config Folder`).
 - [x] **Done** — **`TransfersView.jsx` `Clear Finished` button** to clear completed/skipped/cancelled transfer history entries in one click.
-- [ ] **Optional / Future** — LocalSend v2 interop toggle, system tray minimize-to-background (`tray-icon` crate when online), and real-device final E2E QA matrix.
+
+## Prompt 29 — Public GitHub Polish, Power-User Extras & Fresh Scan Deduplication
+- [x] **Done** — **Showcase `README.md`**: badges, 1-click `desktop-latest` & `android-latest` links, SmartScreen note, full feature matrix, `theme.toml` example, workspace table, build & test instructions.
+- [x] **Done** — **SignPath OSS Code-Signing Guide** (`docs/SIGNPATH_SETUP.md`): step-by-step free Windows signing setup for public releases.
+- [x] **Done** — **PC System Tray & Minimize-to-Tray** (`crates/transfer-desktop/src/tray.rs` + `config.rs` + `SettingsView.jsx`): native Tauri v2 tray icon (`Open QuickTransfer` / `Quit QuickTransfer`, left-click restore) plus **`Minimize to system tray on close`** toggle (`close_to_tray`, default `true`).
+- [x] **Done** — **Fresh Scan Deduplication & Unpaired-Only `Connect` Screen** (`crates/transfer-discovery/src/lib.rs`, `crates/transfer-core/src/lib.rs`, `MainActivity.kt`, `ConnectView.jsx`, `App.jsx`):
+  - Added `PEER_TTL_SECS = 12` auto-pruning in `list_peers()`, `ServiceEvent::ServiceRemoved` handling (guarded against empty short IDs), `replace_peers()` on active `Scan`, and unit test `prunes_stale_peers_and_replaces_on_scan`.
+  - Android `Scan` now clears stale entries immediately, parses `QuickTransferBridge.scanNetwork()` directly (fixing async refresh race), and reports accurate new vs. already-paired counts.
+  - Both Android and PC `Connect` screens filter out already-paired `device_id`s so `Connect` shows only unpaired live devices while `Devices` / sidebar shows saved paired devices.
+- [ ] **Optional / Future** — LocalSend v2 interop toggle and real-device final E2E QA matrix.

@@ -8,6 +8,7 @@ mod fs_cmds;
 mod keep_awake;
 mod state;
 mod themes;
+mod tray;
 mod updater;
 
 use config::{load_config, webview_data_dir};
@@ -54,10 +55,26 @@ fn main() {
             let handle = app.handle().clone();
             let wv_data_dir = webview_data_dir();
             if let Some(win_cfg) = app.config().app.windows.first().cloned() {
-                WebviewWindowBuilder::from_config(&handle, &win_cfg)?
+                let win = WebviewWindowBuilder::from_config(&handle, &win_cfg)?
                     .data_directory(wv_data_dir)
                     .build()?;
+                let h_close = handle.clone();
+                win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        let hide = h_close
+                            .try_state::<AppState>()
+                            .and_then(|s| s.config.lock().ok().map(|c| c.close_to_tray))
+                            .unwrap_or(false);
+                        if hide {
+                            api.prevent_close();
+                            if let Some(w) = h_close.get_webview_window("main") {
+                                let _ = w.hide();
+                            }
+                        }
+                    }
+                });
             }
+            let _ = tray::setup_tray(&handle);
 
             let cfg = load_config();
             let initial_vault = cfg.vault_root.clone().unwrap_or_else(Vault::default_root);
@@ -90,6 +107,7 @@ fn main() {
             commands::system::set_onboarding_done,
             commands::system::set_auto_accept,
             commands::system::set_keep_awake,
+            commands::system::set_close_to_tray,
             commands::system::list_custom_themes,
             commands::system::open_themes_folder,
             commands::system::check_firewall,

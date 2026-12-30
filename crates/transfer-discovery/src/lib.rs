@@ -19,6 +19,9 @@ pub const UDP_MULTICAST_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 167);
 /// Default delay after which zero discovered peers triggers an AP-isolation warning.
 pub const AP_ISOLATION_HINT_SECS: u64 = 5;
 
+/// Entries not refreshed via mDNS/UDP/scan within this window are pruned automatically.
+pub const PEER_TTL_SECS: u64 = 12;
+
 /// Errors returned by discovery operations.
 #[derive(Debug, Error)]
 pub enum DiscoveryError {
@@ -391,7 +394,17 @@ impl DiscoveryService {
                                         map.insert(device_id, peer);
                                     }
                                 }
-                                Ok(ServiceEvent::ServiceRemoved(_, _)) => {}
+                                Ok(ServiceEvent::ServiceRemoved(_, fullname)) => {
+                                    // Match the trailing device_id prefix embedded in the mDNS instance name
+                                    let inst = fullname.split('.').next().unwrap_or(&fullname);
+                                    if let Some((_, short_id)) = inst.rsplit_once('-') {
+                                        if !short_id.is_empty() {
+                                            if let Ok(mut map) = peers_clone.lock() {
+                                                map.retain(|id, _| !id.starts_with(short_id));
+                                            }
+                                        }
+                                    }
+                                }
                                 Ok(_) => {}
                                 Err(flume_err) => {
                                     if format!("{flume_err:?}").contains("Disconnected") {
@@ -430,14 +443,28 @@ impl DiscoveryService {
         }
     }
 
-    /// Returns a snapshot of currently discovered peers (most recently seen first).
+    /// Returns a snapshot of live discovered peers (pruning stale entries past `PEER_TTL_SECS`).
     pub fn list_peers(&self) -> Vec<DiscoveredPeer> {
-        let Ok(map) = self.peers.lock() else {
+        let Ok(mut map) = self.peers.lock() else {
             return Vec::new();
         };
+        let now = now_unix_secs();
+        map.retain(|_, p| now.saturating_sub(p.last_seen_at) <= PEER_TTL_SECS);
         let mut peers: Vec<_> = map.values().cloned().collect();
         peers.sort_by_key(|a| std::cmp::Reverse(a.last_seen_at));
         peers
+    }
+
+    /// Replaces the entire discovered cache with a fresh active scan snapshot.
+    pub fn replace_peers(&self, fresh: Vec<DiscoveredPeer>) {
+        if let Ok(mut map) = self.peers.lock() {
+            map.clear();
+            for peer in fresh {
+                if peer.device_id != self.local.device_id {
+                    map.insert(peer.device_id.clone(), peer);
+                }
+            }
+        }
     }
 
     /// Looks up a discovered peer by `device_id`.
@@ -621,5 +648,57 @@ mod tests {
         assert!(interface_priority("Wi-Fi", wifi) < interface_priority("Ethernet", eth));
         assert!(interface_priority("Ethernet", eth) < interface_priority("PrivadoVPN", vpn));
         assert!(interface_priority("PrivadoVPN", vpn) < interface_priority("Bluetooth Network Connection", bt));
+    }
+
+    #[test]
+    fn prunes_stale_peers_and_replaces_on_scan() {
+        let cancel = CancellationToken::new();
+        let svc = DiscoveryService {
+            local: LocalAdvertisement {
+                device_id: "self-id".into(),
+                display_name: "Me".into(),
+                platform: Platform::Windows,
+                cert_sha256: "aa".into(),
+                port: 53318,
+            },
+            peers: Arc::new(Mutex::new(HashMap::new())),
+            mdns: None,
+            service_fullname: None,
+            cancel,
+        };
+        let now = now_unix_secs();
+        svc.upsert_manual_peer(DiscoveredPeer {
+            device_id: "old-pc".into(),
+            display_name: "Old PC".into(),
+            platform: Platform::Windows,
+            cert_sha256: "bb".into(),
+            ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+            port: 53318,
+            protocol_version: PROTOCOL_VERSION,
+            source: "udp".into(),
+            last_seen_at: now.saturating_sub(PEER_TTL_SECS + 5),
+        });
+        assert!(svc.list_peers().is_empty(), "stale peer must be pruned");
+
+        let fresh = DiscoveredPeer {
+            device_id: "new-pc".into(),
+            display_name: "New PC".into(),
+            platform: Platform::Windows,
+            cert_sha256: "cc".into(),
+            ip: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 21)),
+            port: 53318,
+            protocol_version: PROTOCOL_VERSION,
+            source: "scan".into(),
+            last_seen_at: now,
+        };
+        svc.upsert_manual_peer(DiscoveredPeer {
+            device_id: "ghost-pc".into(),
+            last_seen_at: now,
+            ..fresh.clone()
+        });
+        svc.replace_peers(vec![fresh]);
+        let list = svc.list_peers();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].device_id, "new-pc");
     }
 }

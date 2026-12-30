@@ -37,6 +37,7 @@ pub struct AppSnapshot {
     pub onboarding_done: bool,
     pub auto_accept: bool,
     pub keep_awake: bool,
+    pub close_to_tray: bool,
     pub device_name: String,
     pub device_id: String,
     pub fingerprint: String,

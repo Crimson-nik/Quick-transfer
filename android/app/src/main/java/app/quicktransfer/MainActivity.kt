@@ -1637,17 +1637,47 @@ fun QuickTransferScreen(
                                             Text("Tap a device to send a 1-tap connect request", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
                                         }
                                         OutlinedButton(
+                                            shape = RoundedCornerShape(999.dp),
                                             enabled = !isScanning,
                                             onClick = {
                                                 scope.launch {
                                                     isScanning = true
+                                                    discovered = emptyList()
                                                     setStatus("Scanning Wi-Fi / hotspot subnet…")
-                                                    QuickTransferBridge.scanNetwork()
-                                                    refreshDiscovered()
+                                                    val raw = QuickTransferBridge.scanNetwork()
+                                                    val fresh = runCatching {
+                                                        val obj = JSONObject(raw)
+                                                        if (!obj.optBoolean("ok")) emptyList()
+                                                        else {
+                                                            val arr = obj.optJSONArray("data") ?: JSONArray()
+                                                            buildList {
+                                                                for (i in 0 until arr.length()) {
+                                                                    val p = arr.getJSONObject(i)
+                                                                    add(
+                                                                        DiscoveredItem(
+                                                                            deviceId = p.getString("device_id"),
+                                                                            displayName = p.getString("display_name"),
+                                                                            platform = p.optString("platform", "other"),
+                                                                            certSha256 = p.optString("cert_sha256", ""),
+                                                                            ip = p.optString("ip", ""),
+                                                                            port = p.optInt("port", 53318),
+                                                                            source = p.optString("source", "scan"),
+                                                                        ),
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }.getOrDefault(emptyList())
+                                                    discovered = fresh
+                                                    val pairedSet = peers.map { it.deviceId }.toSet()
+                                                    val newCount = fresh.count { it.deviceId !in pairedSet }
                                                     isScanning = false
                                                     setStatus(
-                                                        if (discovered.isEmpty()) "No devices found yet. Allow TCP 53318 in PC Windows Firewall."
-                                                        else "Scan complete!",
+                                                        when {
+                                                            newCount > 0 -> "Found $newCount new live device(s) on your network!"
+                                                            fresh.isNotEmpty() -> "All ${fresh.size} live device(s) are already in your Devices tab."
+                                                            else -> "No live devices found right now. Open QuickTransfer on PC and check Firewall."
+                                                        },
                                                     )
                                                 }
                                             },
@@ -1656,14 +1686,22 @@ fun QuickTransferScreen(
                                         }
                                     }
 
-                                    if (discovered.isEmpty()) {
+                                    val pairedIds = remember(peers) { peers.map { it.deviceId }.toSet() }
+                                    val newDiscovered = remember(discovered, pairedIds) {
+                                        discovered.filter { it.deviceId !in pairedIds }
+                                    }
+                                    if (newDiscovered.isEmpty()) {
                                         Text(
-                                            "Looking for QuickTransfer devices nearby…\nTip: if PC is on your hotspot, click 'Allow Firewall' on PC Connect screen.",
+                                            if (discovered.isNotEmpty()) {
+                                                "All live nearby devices are already in your Devices tab."
+                                            } else {
+                                                "Looking for QuickTransfer devices nearby…\nTip: if PC is on your hotspot, click 'Allow Firewall' on PC Connect screen."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                                         )
                                     } else {
-                                        discovered.forEach { d ->
+                                        newDiscovered.forEach { d ->
                                             Surface(
                                                 shape = RoundedCornerShape(18.dp),
                                                 color = MaterialTheme.colorScheme.background.copy(alpha = 0.45f),

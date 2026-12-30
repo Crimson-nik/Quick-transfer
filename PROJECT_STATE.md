@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-30 (**Phase 7: Desktop Auto-Updater, Firewall `Connected`/`Disconnect`, & WebView2 Low-Memory Tuning** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
-**Current Phase**: **Phases 1–7 Complete — Installer Verified Green on GitHub Actions!** — First Windows (`12.5 MB`) & Linux (`98.7 MB`) installers built green with zero red/yellow warnings and working firewall! Added `remove_firewall` (`Connected`/`Disconnect` UI), full desktop auto-updater (`updater.rs` + `desktop-update.json` manifest job in `desktop-release.yml` mirroring Android), low-RAM WebView2 flags (`--renderer-process-limit=1`, `--js-flags=--max-old-space-size=64`, cache limits), lazy-loaded `ParticleRays.jsx` chunk, auto-trim preview cache (`MAX_PREVIEW_CACHE = 14`), `Memory & Config` controls, and `Clear Finished` in Transfers.
+**Last Updated**: 2026-12-30 (**Phase 8: Public GitHub Polish, System Tray, & Fresh Scan Deduplication** on `main` — fast-forward merged from `feat/native-rust-ui-phase1` at `5428386`)
+**Current Phase**: **Phases 1–8 Complete — Ready to Push to `main`** — Rewrote `README.md` for public GitHub, added `docs/SIGNPATH_SETUP.md`, implemented native PC System Tray (`tray.rs` + `close_to_tray` toggle), fixed stale/duplicate `Scan` entries via `PEER_TTL_SECS = 12` + `ServiceRemoved` + `replace_peers()`, and filtered `Connect` on both PC & Android to show only unpaired live devices (`Devices` shows saved paired devices).
 
 ---
 
@@ -23,31 +23,29 @@
 
 ---
 
-## Key Files in Phase 2 (`feat/native-rust-ui-phase1`)
+## Key Files in Phase 8 (`main`)
 
-- `.github/workflows/android-apk.yml` — added `"feat/**"` push trigger.
-- `ROADMAP.md` — updated to 6 phases reflecting Theme Engine, Firewall UX, and Auto APK CI.
-- `crates/transfer-desktop/src/themes.rs` — zero-dep RustyFiles `<config>/themes/<Name>/theme.toml` loader (auto-seeds `Custom_Example/theme.toml`).
-- `crates/transfer-desktop/src/main.rs` — added `theme_material`, `theme_palette`, `particle_count`, `set_theme_prefs`, `list_custom_themes`, `open_themes_folder`; replaced PowerShell firewall queries with fast `netsh advfirewall` (~28 ms) and silent `-WindowStyle Hidden -PassThru` elevation with post-check verification.
-- `crates/transfer-desktop/frontend/src/themePresets.js` — 6 built-in palettes, 4 materials, particle presets, dynamic CSS variable generator supporting custom `theme.toml` overrides.
-- `crates/transfer-desktop/frontend/src/components/ParticleRays.jsx` — added `maxFps = 30` throttle cap.
-- `crates/transfer-desktop/frontend/src/styles.css` & `App.jsx` — static zero-WebGL `.ambient-mesh`, `backdrop-filter: none` in `Solid`/`Mica`, palette-aware accent variables, full **Settings → Appearance & Theme** UI, removed firewall banner from `Connect Device` (moved status pill & controls to **Settings → Network & Firewall**).
-- `android/app/src/main/java/app/quicktransfer/ThemeSystem.kt` & `MainActivity.kt` — matching 6 palettes, Dark/Light, `Solid`/`Mica`/`Frosted` materials, `SharedPreferences` persistence, and Settings Appearance picker.
+- `README.md` — full public GitHub showcase README (badges, `desktop-latest` / `android-latest` links, SmartScreen note, feature matrix, `theme.toml` example, workspace table, build/test instructions).
+- `docs/SIGNPATH_SETUP.md` — step-by-step free SignPath Foundation OSS Windows code-signing guide.
+- `crates/transfer-desktop/Cargo.toml`, `src/tray.rs`, `src/config.rs`, `src/state.rs`, `src/commands/system.rs`, `src/main.rs`, `frontend/src/views/SettingsView.jsx`, `frontend/src/App.jsx` — native Tauri v2 system tray icon (`Open QuickTransfer` / `Quit QuickTransfer`, left-click restore) with `close_to_tray` toggle (default `true`).
+- `crates/transfer-discovery/src/lib.rs`, `crates/transfer-core/src/lib.rs` — `PEER_TTL_SECS = 12` pruning in `list_peers()`, `ServiceEvent::ServiceRemoved` handling, `replace_peers()` on active scan, and unit test `prunes_stale_peers_and_replaces_on_scan`.
+- `android/app/src/main/java/app/quicktransfer/MainActivity.kt`, `crates/transfer-desktop/frontend/src/views/ConnectView.jsx`, `crates/transfer-desktop/frontend/src/App.jsx` — clear stale list before scan, parse fresh `scan_network` payload directly, report new vs. already-paired counts, and hide already-paired `device_id`s from `Connect`.
 
 ---
 
-## Verification (Phase 2)
+## Verification (Phase 8)
 
-- `npm run build` (Vite v6.4.6): built cleanly in `5.45s` (`dist/assets/index-C2KnF9sz.js` 426 kB, `index-DcE8sRpC.css` 36 kB).
+- `npm --prefix crates/transfer-desktop/frontend run build` (Vite v6.4.6): built cleanly in `4.55s` (`ParticleRays-Bp7U47Mq.js` `15.03 kB` lazy chunk, `index-C6E5c64s.js` `443.55 kB`, `index-BnpjM4Hj.css` `38.65 kB`).
 - `cargo clippy --offline --workspace --all-targets -- -D warnings`: **0 warnings**.
-- `cargo test --offline -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-core`: **26/26 passed** (2 unit + 4 e2e + 3 discovery + 12 protocol + 5 storage).
-- `cargo build --offline --release -p transfer-desktop`: built cleanly in `38.37s`.
-- Visually verified `Midnight + Solid` (default, no firewall banner), `Midnight + Frosted Glass`, `Catppuccin + Mica`, and `netsh` check speed (`28 ms`).
+- `cargo test --offline -p transfer-core -p transfer-protocol -p transfer-storage -p transfer-discovery -p transfer-ffi`: **29/29 passed** (`4` core unit + `4` e2e + `4` discovery incl. `prunes_stale_peers_and_replaces_on_scan` + `12` protocol + `5` storage).
+- `cargo build --offline --release -p transfer-desktop`: built cleanly in `57.83s` (with `tray-icon v0.27.0`).
+- Android `MainActivity.kt` delimiter/label static check: `0` unclosed, `0` mismatches (full Kotlin compile runs in GitHub Actions `android-apk.yml`).
+- `git diff --check`: clean.
 
 ---
 
-## Next Step (Phase 3)
+## Optional Future Work
 
-1. Push `feat/native-rust-ui-phase1` to GitHub (auto-triggers **Build Android APK** → download `QuickTransfer-arm64-debug-apk` from Actions).
-2. Verify silent firewall prompt, GPU usage in `Solid` / `Frosted Glass` / `Live Rays`, and Android ThemeSystem on device.
-3. Start **Phase 3**: background `/v1/health` live presence prober, exponential backoff auto-reconnect, Transfer Queue drawer (Pause/Resume/Cancel/Retry/MB/s/ETA), session-scoped trust & revoke, conflict policy, keep-awake, clipboard images, and optional system tray.
+1. Optional LocalSend v2 interoperability toggle.
+2. Real-device final E2E QA matrix across Windows, Linux, and Android.
+3. Optional SignPath Foundation OSS Windows code signing following `docs/SIGNPATH_SETUP.md`.

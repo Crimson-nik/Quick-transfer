@@ -20,6 +20,9 @@ export default function ConnectView({
   onPairUri,
   onCopyText,
 }) {
+  const pairedIds = new Set((state.peers || []).map(p => p.device_id));
+  const newDiscovered = (discovered || []).filter(d => !pairedIds.has(d.device_id));
+
   return (
     <motion.section
       key="connect"
@@ -50,14 +53,18 @@ export default function ConnectView({
             <h2 className="card-title">Nearby on Wi-Fi / Hotspot</h2>
             <p className="card-desc">Open QuickTransfer on your phone and tap Connect — zero typing required.</p>
           </div>
-          <span className="pill pill-accent tabular">{discovered.length} found</span>
+          <span className="pill pill-accent tabular">{newDiscovered.length} found</span>
         </div>
-        {discovered.length === 0 ? (
+        {newDiscovered.length === 0 ? (
           <div className="empty-hint" style={{ padding: '4px 0' }}>
-            Listening on Wi-Fi &amp; hotspot… Click <strong>Scan Network</strong> if multicast is blocked.
+            {isScanning
+              ? 'Refreshing nearby devices on Wi-Fi & hotspot…'
+              : (discovered || []).length > 0
+                ? 'All live nearby devices are already in your Paired Devices list.'
+                : <>Listening on Wi-Fi &amp; hotspot… Click <strong>Scan Network</strong> if multicast is blocked.</>}
           </div>
         ) : (
-          discovered.map(d => {
+          newDiscovered.map(d => {
             const Icon = d.platform === 'android' ? Smartphone : Laptop;
             return (
               <div key={d.device_id} className="nearby-row">
