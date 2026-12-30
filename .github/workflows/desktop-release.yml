@@ -2,8 +2,16 @@ name: Desktop Release (Windows & Linux)
 
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main, master, "feat/**"]
+    paths:
+      - "crates/transfer-desktop/**"
+      - "crates/transfer-core/**"
+      - "crates/transfer-protocol/**"
+      - "crates/transfer-storage/**"
+      - "crates/transfer-discovery/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/desktop-release.yml"
   workflow_dispatch:
 
 permissions:
@@ -65,7 +73,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist-installers | Out-Null
           Copy-Item "target/release/bundle/msi/*.msi" dist-installers/ -ErrorAction SilentlyContinue
           Copy-Item "target/release/bundle/nsis/*.exe" dist-installers/ -ErrorAction SilentlyContinue
-          Copy-Item "target/release/quicktransfer-desktop.exe" dist-installers/ -ErrorAction SilentlyContinue
           Get-ChildItem dist-installers
 
       - name: Collect installer artifacts (Linux)
@@ -74,7 +81,6 @@ jobs:
           mkdir -p dist-installers
           cp target/release/bundle/appimage/*.AppImage dist-installers/ 2>/dev/null || true
           cp target/release/bundle/deb/*.deb dist-installers/ 2>/dev/null || true
-          cp target/release/quicktransfer-desktop dist-installers/ 2>/dev/null || true
           ls -lh dist-installers
 
       - name: Upload installer artifact
@@ -83,3 +89,27 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist-installers/*
           if-no-files-found: warn
+
+      - name: Publish installers to rolling desktop-latest GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="desktop-latest"
+          FILES=(dist-installers/*)
+          if [ ! -e "${FILES[0]}" ]; then
+            echo "No installer files found to publish."
+            exit 0
+          fi
+          # Retry briefly to avoid Windows/Linux matrix race when creating the release
+          for ATTEMPT in 1 2 3; do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" dist-installers/* --clobber && break
+            else
+              gh release create "$TAG" dist-installers/* \
+                --title "QuickTransfer Desktop Latest" \
+                --notes "Latest automated Windows (NSIS Setup .exe / .msi) and Linux (.AppImage / .deb) installers. Install once to %LOCALAPPDATA%\\Programs\\QuickTransfer with zero repeated security prompts." \
+                --target "$GITHUB_SHA" && break
+            fi
+            sleep 4
+          done
