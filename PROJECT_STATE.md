@@ -3,8 +3,8 @@
 > **READ THIS FIRST** if resuming this project in a new session or after hitting context limits.
 > Full 5-phase plan lives in `ROADMAP.md`. Local knowledge graph lives in `graphify-out/` (git-ignored).
 
-**Last Updated**: 2026-12-30 (**Android Persistent Resumable Updater, Background Transfers & Dark-Theme Text Contrast Fix** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
-**Current Phase**: **Ready to push & test!** — Fixed all 3 real-device issues: (1) `UpdateDownloadManager` persists verified APKs in `filesDir/updates/` with HTTP `Range` resume, process-scoped background download + notification progress bar, and sticky **`Install vX.Y.Z`** state surviving messages / Play Protect; (2) `BackgroundTransferManager` keeps big file sends running when minimized; (3) Fixed dark-theme invisible black text caused by missing `LocalContentColor` after replacing `Scaffold` with `Box` — added `CompositionLocalProvider(LocalContentColor provides tokens.text)`, explicit `contentColor` on translucent `Surface`s, explicit `AlertDialog` colors, and `qtTextFieldColors(tokens)`. *(Also includes unpushed Phase 5 Android GLES 3.00 `ParticleRays`, `ContextMeter`, `OnboardingDialog`, shared `transfer-core/src/fs_search.rs`, PC `Here`/`Deep` search, drag-to-peer, and clipboard image push.)*
+**Last Updated**: 2026-12-30 (**Phase 6 Complete: Windows Firewall Root-Cause Fix, Keep-Awake, Shortcuts Palette & Desktop Release CI** on `feat/native-rust-ui-phase1` — `main` untouched at `91b1a21`)
+**Current Phase**: **Phases 1–6 Complete — Windows Firewall Check Permanently Fixed!** — All 4 firewall rules (`QuickTransfer App`, `TCP 53318`, `UDP 53317`, `mDNS 5353`) now apply cleanly (`Start-Process -ArgumentList` space-quoting fixed) AND `check_firewall_blocking()` reads `HKLM\...\FirewallPolicy\FirewallRules` via `reg.exe` (zero CIM/WMI dependency, works even when `netsh advfirewall` is broken/restricted!). Also fixed `trust-local-build.ps1` to verify `CurrentUser\Root`/`TrustedPublisher` independently every run.
 
 ---
 

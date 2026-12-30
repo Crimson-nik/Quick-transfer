@@ -29,6 +29,14 @@ pub async fn send_paths_internal(
     }
     let peer = find_peer(engine, peer_id)?;
     let addr = resolve_peer_addr(engine, &peer)?;
+    let keep_awake_state = app.try_state::<AppState>();
+    let keep_awake_enabled = keep_awake_state
+        .as_ref()
+        .and_then(|s| s.config.lock().ok().map(|c| c.keep_awake))
+        .unwrap_or(false);
+    let _awake_guard = keep_awake_state
+        .as_ref()
+        .map(|s| s.keep_awake.acquire(keep_awake_enabled));
     let mut files_sent = 0usize;
     let mut folders_sent = 0usize;
     let mut skipped = 0usize;

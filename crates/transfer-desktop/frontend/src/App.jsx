@@ -114,6 +114,7 @@ export default function App() {
   const [renameValue, setRenameValue] = useState('');
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [unpairTarget, setUnpairTarget] = useState(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [lightbox, setLightbox] = useState(null);
 
   const requestedPreviewsRef = useRef(new Set());
@@ -340,6 +341,7 @@ export default function App() {
   useEffect(() => {
     const onKey = e => {
       if (e.key === 'Escape') {
+        if (shortcutsOpen) { setShortcutsOpen(false); return; }
         if (lightbox) { setLightbox(null); return; }
         if (newFolderOpen) { setNewFolderOpen(false); return; }
         if (renameTarget) { setRenameTarget(null); return; }
@@ -351,6 +353,7 @@ export default function App() {
         else if (e.key === '2') { e.preventDefault(); setView('files'); refreshFileManager(); }
         else if (e.key === '3') { e.preventDefault(); setView('queue'); loadTransferJobs(); }
         else if (e.key === '4') { e.preventDefault(); setView('settings'); }
+        else if (e.key === '/') { e.preventDefault(); setShortcutsOpen(v => !v); }
       } else if (e.key === 'F5') {
         e.preventDefault();
         if (view === 'files' && currentDir) openDir(currentDir, showHidden, false);
@@ -359,7 +362,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activePeerId, view, currentDir, showHidden, lightbox, newFolderOpen, renameTarget, deleteTarget, unpairTarget, refreshFileManager, loadTransferJobs, openDir]);
+  }, [activePeerId, view, currentDir, showHidden, shortcutsOpen, lightbox, newFolderOpen, renameTarget, deleteTarget, unpairTarget, refreshFileManager, loadTransferJobs, openDir]);
 
   useEffect(() => {
     const id = setInterval(refreshNearby, 2200);
@@ -923,6 +926,11 @@ export default function App() {
                     await invoke('set_auto_accept', { enabled: !state.auto_accept });
                     await loadSnapshot();
                   }}
+                  onToggleKeepAwake={async () => {
+                    await invoke('set_keep_awake', { enabled: !state.keep_awake });
+                    await loadSnapshot();
+                  }}
+                  onOpenShortcuts={() => setShortcutsOpen(true)}
                   onRefreshFirewall={refreshFirewall}
                   onAllowFirewall={handleAllowFirewall}
                   onRerunOnboarding={() => setShowOnboarding(true)}
@@ -976,6 +984,8 @@ export default function App() {
         unpairTarget={unpairTarget}
         onCloseUnpair={() => setUnpairTarget(null)}
         onConfirmUnpair={handleConfirmUnpair}
+        shortcutsOpen={shortcutsOpen}
+        onCloseShortcuts={() => setShortcutsOpen(false)}
         lightbox={lightbox}
         onCloseLightbox={() => setLightbox(null)}
         notify={notify}

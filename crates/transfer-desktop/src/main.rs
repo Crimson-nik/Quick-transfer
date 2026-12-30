@@ -5,6 +5,7 @@
 mod commands;
 mod config;
 mod fs_cmds;
+mod keep_awake;
 mod state;
 mod themes;
 
@@ -46,6 +47,7 @@ fn main() {
             config: Mutex::new(load_config()),
             event_cancel: Mutex::new(CancellationToken::new()),
             active_cancels: Mutex::new(HashMap::new()),
+            keep_awake: keep_awake::KeepAwakeManager::default(),
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -86,6 +88,7 @@ fn main() {
             commands::system::set_conflict_policy,
             commands::system::set_onboarding_done,
             commands::system::set_auto_accept,
+            commands::system::set_keep_awake,
             commands::system::list_custom_themes,
             commands::system::open_themes_folder,
             commands::system::check_firewall,

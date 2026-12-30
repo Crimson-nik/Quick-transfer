@@ -16,6 +16,7 @@ pub struct DesktopConfig {
     pub vault_root: Option<PathBuf>,
     pub onboarding_done: bool,
     pub auto_accept: bool,
+    pub keep_awake: bool,
 }
 
 impl Default for DesktopConfig {
@@ -29,6 +30,7 @@ impl Default for DesktopConfig {
             vault_root: None,
             onboarding_done: false,
             auto_accept: true,
+            keep_awake: true,
         }
     }
 }
@@ -150,6 +152,7 @@ pub fn load_config() -> DesktopConfig {
             "vault" if !val.is_empty() => cfg.vault_root = Some(PathBuf::from(val)),
             "onboarding_done" => cfg.onboarding_done = val == "true" || val == "1",
             "auto_accept" => cfg.auto_accept = val != "false" && val != "0",
+            "keep_awake" => cfg.keep_awake = val != "false" && val != "0",
             _ => {}
         }
     }
@@ -159,14 +162,15 @@ pub fn load_config() -> DesktopConfig {
 pub fn save_config(cfg: &DesktopConfig) {
     let path = config_file_path();
     let mut out = format!(
-        "theme={}\ntheme_material={}\ntheme_palette={}\nparticle_count={}\nconflict_policy={}\nonboarding_done={}\nauto_accept={}\n",
+        "theme={}\ntheme_material={}\ntheme_palette={}\nparticle_count={}\nconflict_policy={}\nonboarding_done={}\nauto_accept={}\nkeep_awake={}\n",
         cfg.theme,
         cfg.theme_material,
         cfg.theme_palette,
         cfg.particle_count,
         cfg.conflict_policy,
         cfg.onboarding_done,
-        cfg.auto_accept
+        cfg.auto_accept,
+        cfg.keep_awake
     );
     if let Some(vault) = &cfg.vault_root {
         out.push_str(&format!("vault={}\n", vault.display()));

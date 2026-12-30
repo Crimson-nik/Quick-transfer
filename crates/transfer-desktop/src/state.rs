@@ -1,6 +1,7 @@
 //! Shared desktop application state, DTOs, helpers, and engine event forwarding.
 
 use crate::config::{host_device_name, DesktopConfig};
+use crate::keep_awake::KeepAwakeManager;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -20,6 +21,7 @@ pub struct AppState {
     pub config: Mutex<DesktopConfig>,
     pub event_cancel: Mutex<CancellationToken>,
     pub active_cancels: Mutex<HashMap<String, CancellationToken>>,
+    pub keep_awake: KeepAwakeManager,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,6 +36,7 @@ pub struct AppSnapshot {
     pub conflict_policy: String,
     pub onboarding_done: bool,
     pub auto_accept: bool,
+    pub keep_awake: bool,
     pub device_name: String,
     pub device_id: String,
     pub fingerprint: String,

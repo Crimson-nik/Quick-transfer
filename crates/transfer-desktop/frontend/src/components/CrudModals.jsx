@@ -21,6 +21,8 @@ export default function CrudModals({
   unpairTarget,
   onCloseUnpair,
   onConfirmUnpair,
+  shortcutsOpen,
+  onCloseShortcuts,
   lightbox,
   onCloseLightbox,
   notify,
@@ -94,6 +96,31 @@ export default function CrudModals({
               else onCloseUnpair();
             }}
           />
+        </motion.div>
+      )}
+
+      {shortcutsOpen && (
+        <motion.div key="modal-shortcuts" className="modal-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onCloseShortcuts}>
+          <div className="glass-card connect-card" style={{ width: 420 }} onClick={e => e.stopPropagation()}>
+            <div className="action-tile-row" style={{ width: '100%' }}>
+              <h3 className="card-title">Keyboard Shortcuts</h3>
+              <button className="btn-ghost-sm" onClick={onCloseShortcuts}><X size={13} /></button>
+            </div>
+            {[
+              ['Ctrl + 1', 'Chat / Connect Device'],
+              ['Ctrl + 2', 'File Manager (All Drives)'],
+              ['Ctrl + 3', 'Transfers Queue'],
+              ['Ctrl + 4', 'Settings'],
+              ['Ctrl + /', 'Toggle Keyboard Shortcuts'],
+              ['F5', 'Refresh active Files / Transfers'],
+              ['Esc', 'Close active modal or preview'],
+            ].map(([keys, desc]) => (
+              <div key={keys} className="diag-row" style={{ padding: '4px 0' }}>
+                <span className="pill pill-accent mono" style={{ fontSize: 11 }}>{keys}</span>
+                <span className="card-desc">{desc}</span>
+              </div>
+            ))}
+          </div>
         </motion.div>
       )}
 

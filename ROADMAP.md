@@ -40,7 +40,9 @@
 - First-run `AgentGate` permission wizard (Notifications, Wi-Fi/Nearby, All Files Access, Battery Optimization opt-out, optional Camera).
 - Fast Android File Manager (Internal + SD, MediaStore category tabs, thumbnails, multi-select send, create/rename/delete).
 
-### Phase 6 — Packaging, Cross-Platform QA & Release
-- Windows installer / portable bundle, Linux binary/AppImage, Android APK verification.
-- End-to-end QA matrix (home Wi-Fi, mobile hotspot, public Wi-Fi, airplane-mode resume, 100+ small-file folder bundle).
-- Optional LocalSend v2 interoperability toggle, keyboard shortcuts palette, README & release polish.
+### Phase 6 — Packaging, Cross-Platform QA & Release *(Done — ready for final device QA)*
+- Fixed Windows Firewall `-File` space-quoting bug + added program-scoped `QuickTransfer App` rule.
+- Added zero-dep, ref-counted `keep_awake.rs` (Windows `SetThreadExecutionState`, Linux `systemd-inhibit`, macOS `caffeinate`) + Settings toggle.
+- Added `Ctrl+/` Keyboard Shortcuts palette (`CrudModals.jsx`).
+- Added `.github/workflows/desktop-release.yml` (Windows NSIS/MSI/portable + Linux AppImage/deb/binary on `v*` tags or `workflow_dispatch`).
+- Remaining optional polish: LocalSend v2 interop toggle, system tray (`tray-icon` crate when online), final E2E QA matrix (home Wi-Fi, hotspot, public Wi-Fi, airplane-mode resume, 100+ small-file bundle).

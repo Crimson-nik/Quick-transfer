@@ -35,6 +35,8 @@ export default function SettingsView({
   onSetConflictPolicy,
   onChangeVault,
   onToggleAutoAccept,
+  onToggleKeepAwake,
+  onOpenShortcuts,
   onRefreshFirewall,
   onAllowFirewall,
   onRerunOnboarding,
@@ -192,6 +194,24 @@ export default function SettingsView({
         <button className={`btn${state.auto_accept ? ' btn-primary' : ''}`} onClick={onToggleAutoAccept}>
           {state.auto_accept ? 'On' : 'Off'}
         </button>
+      </div>
+
+      <div className="glass-card setting-card">
+        <div>
+          <h3 className="card-title">Keep PC awake during transfers</h3>
+          <p className="card-desc">Prevents sleep while sending large files or folders. Uses zero background processes when idle.</p>
+        </div>
+        <button className={`btn${state.keep_awake ? ' btn-primary' : ''}`} onClick={onToggleKeepAwake}>
+          {state.keep_awake ? 'On' : 'Off'}
+        </button>
+      </div>
+
+      <div className="glass-card setting-card">
+        <div>
+          <h3 className="card-title">Keyboard Shortcuts</h3>
+          <p className="card-desc">Press <span className="mono">Ctrl+/</span> anytime to inspect view and navigation shortcuts.</p>
+        </div>
+        <button className="btn" onClick={onOpenShortcuts}>View Shortcuts</button>
       </div>
 
       <div className="glass-card setting-card">

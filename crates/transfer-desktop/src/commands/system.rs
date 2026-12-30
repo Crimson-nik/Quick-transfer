@@ -29,6 +29,7 @@ pub fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
             conflict_policy: cfg.conflict_policy,
             onboarding_done: cfg.onboarding_done,
             auto_accept: cfg.auto_accept,
+            keep_awake: cfg.keep_awake,
             device_name: host_device_name(),
             device_id: String::new(),
             fingerprint: String::new(),
@@ -66,6 +67,7 @@ pub fn get_snapshot(state: State<'_, AppState>) -> AppSnapshot {
         conflict_policy: cfg.conflict_policy,
         onboarding_done: cfg.onboarding_done,
         auto_accept: cfg.auto_accept,
+        keep_awake: cfg.keep_awake,
         device_name: engine.identity.display_name.clone(),
         device_id: engine.identity.device_id.clone(),
         fingerprint: short_fingerprint(&engine.identity.cert_sha256),
@@ -134,6 +136,17 @@ pub fn set_auto_accept(state: State<'_, AppState>, enabled: bool) {
 }
 
 #[tauri::command]
+pub fn set_keep_awake(state: State<'_, AppState>, enabled: bool) {
+    if let Ok(mut cfg) = state.config.lock() {
+        cfg.keep_awake = enabled;
+        save_config(&cfg);
+    }
+    if !enabled {
+        state.keep_awake.force_release();
+    }
+}
+
+#[tauri::command]
 pub async fn list_custom_themes() -> Vec<CustomThemeDef> {
     tokio::task::spawn_blocking(|| themes::load_custom_themes(config_dir()))
         .await
@@ -157,22 +170,59 @@ fn check_firewall_blocking() -> FirewallStatus {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let rules_out = std::process::Command::new("powershell")
+
+        // Read Windows Firewall rules directly from HKLM via reg.exe (instant, no CIM/WMI needed,
+        // and works even when netsh advfirewall is unavailable or CIM is restricted).
+        let reg_out = std::process::Command::new(r"C:\Windows\System32\reg.exe")
             .creation_flags(CREATE_NO_WINDOW)
             .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                "@(Get-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' -and $_.Direction -eq 'Inbound' }).Count",
+                "query",
+                r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules",
             ])
             .output()
             .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(0);
-        let rules_ok = rules_out >= 2;
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+
+        let tcp_port_tag = format!("LPort={DEFAULT_PORT}|");
+        let mut has_tcp = false;
+        let mut has_udp = false;
+        for line in reg_out.lines() {
+            if !line.contains("QuickTransfer")
+                || !line.contains("Action=Allow|")
+                || !line.contains("Active=TRUE|")
+                || !line.contains("Dir=In|")
+            {
+                continue;
+            }
+            if line.contains(&tcp_port_tag) {
+                has_tcp = true;
+            }
+            if line.contains("LPort=53317|") {
+                has_udp = true;
+            }
+        }
+        let mut rules_ok = has_tcp && has_udp;
+
+        if !rules_ok {
+            // Secondary fallback via NetSecurity cmdlet if registry view was restricted.
+            let ps_count = std::process::Command::new("powershell")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "@(Get-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' -and $_.Action -eq 'Allow' -and $_.Direction -eq 'Inbound' }).Count",
+                ])
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .unwrap_or(0);
+            rules_ok = ps_count >= 2;
+        }
 
         let profile = std::process::Command::new("powershell")
             .creation_flags(CREATE_NO_WINDOW)
@@ -189,7 +239,7 @@ fn check_firewall_blocking() -> FirewallStatus {
             .and_then(|o| String::from_utf8(o.stdout).ok())
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "Active".to_owned());
+            .unwrap_or_else(|| "Any".to_owned());
 
         let detail = if rules_ok {
             format!("Allowed for TCP {DEFAULT_PORT} & UDP 53317 ({profile} network).")
@@ -285,10 +335,20 @@ pub async fn allow_firewall() -> Result<String, String> {
             let _ = std::fs::remove_file(&err_path);
 
             let err_escaped = err_path.to_string_lossy().replace('\'', "''");
+            let exe_rule = std::env::current_exe()
+                .ok()
+                .map(|p| {
+                    let exe_esc = p.to_string_lossy().replace('\'', "''");
+                    format!(
+                        "  New-NetFirewallRule -DisplayName 'QuickTransfer App' -Direction Inbound -Action Allow -Program '{exe_esc}' -Profile Any | Out-Null\n"
+                    )
+                })
+                .unwrap_or_default();
             let script = format!(
                 "$ErrorActionPreference = 'Stop'\n\
                  try {{\n\
                    Get-NetFirewallRule -DisplayName 'QuickTransfer*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue\n\
+                 {exe_rule}\
                    New-NetFirewallRule -DisplayName 'QuickTransfer TCP {DEFAULT_PORT}' -Direction Inbound -Action Allow -Protocol TCP -LocalPort {DEFAULT_PORT} -Profile Any | Out-Null\n\
                    New-NetFirewallRule -DisplayName 'QuickTransfer UDP 53317' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 53317 -Profile Any | Out-Null\n\
                    New-NetFirewallRule -DisplayName 'QuickTransfer mDNS 5353' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Profile Any | Out-Null\n\
@@ -301,9 +361,15 @@ pub async fn allow_firewall() -> Result<String, String> {
             std::fs::write(&ps_path, script)
                 .map_err(|e| format!("Could not prepare firewall script: {e}"))?;
 
-            let ps_file_escaped = ps_path.to_string_lossy().replace('\'', "''");
+            // CRITICAL: quote `-File "<path>"` explicitly so spaces in folder names
+            // (e.g. "Vibe-Coding Projects") are preserved when passed through Start-Process -Verb RunAs.
+            let ps_arg_path = ps_path.to_string_lossy().replace('"', "");
+            let arg_line = format!(
+                "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{ps_arg_path}\""
+            );
+            let arg_line_ps = arg_line.replace('\'', "''");
             let launcher = format!(
-                "try {{ $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File','{ps_file_escaped}'); if ($null -eq $p) {{ exit 1 }}; exit $p.ExitCode }} catch {{ exit 2 }}"
+                "try {{ $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '{arg_line_ps}'; if ($null -eq $p) {{ exit 1 }}; exit $p.ExitCode }} catch {{ $_ | Out-String | Set-Content -Path '{err_escaped}' -Encoding UTF8; exit 2 }}"
             );
 
             let status = std::process::Command::new("powershell")
